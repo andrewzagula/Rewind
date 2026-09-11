@@ -117,11 +117,20 @@ spending a tool call. The scheme:
 
 `list_resources` returns the three collection URIs plus up to twenty recent concrete items
 of each type, so individual strategies and runs appear in a client's resource picker rather
-than having to be guessed at. `read_resource` parses the URI and delegates to the payload
-builders that already exist: `chat_context_service.strategy_payload` and
-`chat_context_service.run_payload` for strategies and runs,
-`market_data_service.dataset_payload` for datasets. All resources use MIME type
+than having to be guessed at. `read_resource` parses the URI and delegates to the builders
+that already exist: `chat_context_service.strategy_payload` for strategies,
+`market_data_service.dataset_payload` for datasets, and — for a single run —
+`chat_context_service.build_prompt_context` plus a dataset lookup, exactly as the chat
+surface's own `get_run` handler does. `run_payload` alone is not enough there: it carries
+the run's params and metrics but neither the trades nor the dataset this table promises, so
+using it would ship a resource that silently under-delivers. The `rewind://runs` collection
+does use `run_payload`, which is the right shape for a list. All resources use MIME type
 `application/json`.
+
+`market_data_service.dataset_payload` gains a `checksum` field, which it does not currently
+return. The checksum is what `Run.dataset_version` pins for reproducibility, so a provenance
+payload without it is the wrong payload; the field is additive and the chat surface simply
+gains it too.
 
 Malformed URIs, unknown schemes, unparseable UUIDs, and missing records each return a
 distinct error rather than an empty document.
@@ -131,6 +140,15 @@ distinct error rather than an empty document.
 `delete_strategy` is added as an MCP tool. MCP clients supply their own per-call
 confirmation — Claude Code prompts before every tool invocation — which provides the same
 protection the UI confirm-action gives.
+
+**It deletes less than its name suggests.** `runs.strategy_id` has no `ON DELETE CASCADE`
+(`backend/migrations/versions/001_initial.py:28`) and there are no ORM relationships, so
+Postgres refuses to delete any strategy that has ever been run. That refusal arrives as a
+`sqlalchemy.exc.IntegrityError`, which is not in `execute_tool`'s `except` tuple and would
+otherwise escape the adapter and break the MCP call rather than returning something the
+model can act on. The handler catches it, rolls the session back, and returns a message
+naming the reason. Adding a cascade is a schema decision with consequences for the REST
+`DELETE` endpoint too, and belongs in its own spec — not smuggled in here.
 
 `TOOL_DEFINITIONS` and `_HANDLERS` are shared with the OpenAI chat assistant, so adding the
 tool naively would also hand it to the web chat, silently undoing the deliberate exception

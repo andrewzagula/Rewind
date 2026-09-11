@@ -6,7 +6,7 @@
 
 **Architecture:** A new `backend/app/mcp/` package mounted on the existing FastAPI app. It is an adapter over `chat_tool_service`, never a fork: every tool call lands in the existing `execute_tool`, every resource read reuses existing payload builders. A parity test enforces that mechanically.
 
-**Tech Stack:** Python 3.12, FastAPI, the official `mcp` Python SDK, SQLAlchemy 2 async, pytest + pytest-asyncio, httpx `ASGITransport`.
+**Tech Stack:** Python 3.12, FastAPI, the official `mcp` Python SDK, SQLAlchemy 2 async, pytest + pytest-asyncio, httpx `ASGITransport` wrapped in `asgi-lifespan`'s `LifespanManager`.
 
 **Spec:** `docs/superpowers/specs/2026-09-09-mcp-server-design.md`
 
@@ -33,19 +33,22 @@
 | `backend/app/services/chat_tool_service.py` | **Modified** — adds `delete_strategy`, `tools_for`, and the `surface` argument |
 | `backend/app/api/v1/chat.py` | **Modified** — line 309 switches to `tools_for("chat")` |
 | `backend/app/main.py` | **Modified** — lifespan enters the session manager; mounts the ASGI app |
-| `backend/pyproject.toml` | **Modified** — adds the `mcp` dependency |
+| `backend/tests/conftest.py` | **Modified** — the `client` fixture must run the app's lifespan (Task 1 trap 4) |
+| `backend/tests/test_chat_tool_service.py` | **Modified** — `test_tool_definitions_are_well_formed` asserts per surface |
+| `backend/pyproject.toml` | **Modified** — adds the `mcp` dependency and the `asgi-lifespan` dev dependency |
 
 ---
 
 ## Task 1: Pin the SDK and prove the mount
 
-The spec names this as the primary risk: the SDK's HTTP mounting API has changed across versions, and mounting on FastAPI has three documented failure modes. **Nothing else in this plan may be built until a real MCP handshake succeeds over the mounted app.** This task deliberately uses a throwaway tool so that when it fails, you know the mount is wrong and not your adapter.
+The spec names this as the primary risk: the SDK's HTTP mounting API has changed across versions, and mounting on FastAPI has four documented failure modes. **Nothing else in this plan may be built until a real MCP handshake succeeds over the mounted app.** This task deliberately uses a throwaway tool so that when it fails, you know the mount is wrong and not your adapter.
 
 **Files:**
 - Modify: `backend/pyproject.toml`
 - Create: `backend/app/mcp/__init__.py`
 - Create: `backend/app/mcp/server.py`
 - Modify: `backend/app/main.py:12-16` (lifespan), `backend/app/main.py:34-38` (mount)
+- Modify: `backend/tests/conftest.py:7-10` (the `client` fixture must run the lifespan)
 - Test: `backend/tests/test_mcp_api.py`
 
 **Interfaces:**
@@ -55,21 +58,52 @@ The spec names this as the primary risk: the SDK's HTTP mounting API has changed
   - `app.mcp.server.build_mcp_asgi_app() -> ASGIApp` — mounted at `/mcp`
   - `app.mcp.server.SERVER_NAME: str = "rewind"`
 
-### The three traps
+### The four traps
 
 1. **A mounted sub-application's lifespan never runs.** The host app's lifespan must enter the session manager itself, or the first request fails with `RuntimeError: Task group is not initialized`.
 2. **Double-path.** `streamable_http_app()` serves at `/mcp` *internally*. Mounting that at `/mcp` produces `/mcp/mcp`.
 3. **307 redirect loop.** POST to `/mcp` redirects to `/mcp/` and 404s.
+4. **The test client does not run lifespans either.** `backend/tests/conftest.py:9` builds `AsyncClient(transport=ASGITransport(app=app))`, and httpx's `ASGITransport` only ever constructs `scope["type"] == "http"` — it never sends `lifespan.startup`. So the correct wiring from trap 1 still leaves the session manager unentered *under test*, and every MCP test fails with the trap-1 error even though `main.py` is right. The fixture has to run the lifespan explicitly.
 
-The low-level `StreamableHTTPSessionManager` avoids all three, because you control the path completely. Prefer it. Fall back to `FastMCP(..., streamable_http_path="/")` only if the installed SDK does not export the manager.
+The low-level `StreamableHTTPSessionManager` avoids traps 1-3, because you control the path completely. Prefer it. Fall back to `FastMCP(..., streamable_http_path="/")` only if the installed SDK does not export the manager.
 
-- [ ] **Step 1: Add the dependency and find the installed version**
+Trap 4 is the one that will waste your afternoon: the symptom is identical to trap 1, so the obvious response is to keep re-reading `main.py`, which is correct. If the lifespan wiring looks right and the error persists, it is the fixture. Step 1 below fixes it.
+
+- [ ] **Step 1: Add the dependencies, fix the test fixture, and find the installed version**
 
 Add to `backend/pyproject.toml` under `dependencies`, after `"openai>=1.60",`:
 
 ```toml
     "mcp>=1.9",
 ```
+
+And under `[project.optional-dependencies] dev`, after `"httpx>=0.28",`:
+
+```toml
+    "asgi-lifespan>=2.1",
+```
+
+Then make the `client` fixture run the app's lifespan. Replace `backend/tests/conftest.py` entirely:
+
+```python
+import pytest
+from asgi_lifespan import LifespanManager
+from httpx import ASGITransport, AsyncClient
+
+from app.main import app
+
+
+@pytest.fixture
+async def client():
+    # LifespanManager drives the ASGI lifespan protocol, which ASGITransport does not.
+    # Without it the MCP session manager is never entered and every /mcp request fails
+    # with "Task group is not initialized" no matter how correct main.py is.
+    async with LifespanManager(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            yield ac
+```
+
+This fixture is shared by every existing test in `backend/tests/`, so Step 7's full-suite run is what confirms the change is safe.
 
 Rebuild and inspect what actually landed. **Do not skip this — the rest of the task depends on the real API, not on this plan's assumptions:**
 
@@ -119,6 +153,29 @@ def parse_mcp_response(text: str) -> dict[str, Any]:
         if line.startswith("data:"):
             return dict(json.loads(line[len("data:") :].strip()))
     raise AssertionError(f"No JSON-RPC payload found in response: {text!r}")
+
+
+async def open_session(client: AsyncClient) -> dict[str, str]:
+    """Complete the MCP handshake and return the headers every later request needs.
+
+    The session manager is stateful: `initialize` assigns a session and returns it in the
+    `Mcp-Session-Id` response header, and every subsequent request must echo it back or be
+    rejected. The `notifications/initialized` notification completes the handshake.
+    """
+    response = await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+    assert response.status_code == 200, response.text
+
+    headers = dict(MCP_HEADERS)
+    session_id = response.headers.get("mcp-session-id")
+    if session_id:
+        headers["Mcp-Session-Id"] = session_id
+
+    await client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        headers=headers,
+    )
+    return headers
 
 
 @pytest.mark.asyncio
@@ -259,7 +316,7 @@ docker compose exec backend pytest tests/test_mcp_api.py -v
 
 Expected: PASS, both tests.
 
-If you see `RuntimeError: Task group is not initialized`, the lifespan is not entering the session manager — recheck Step 5. If you see a 307, the paths disagree — recheck trap 2. **Do not proceed to Task 2 until both tests pass.**
+If you see `RuntimeError: Task group is not initialized`, the session manager was never entered. Check both places, in this order: the fixture from Step 1 (trap 4 — this is the likelier cause, and `main.py` will look correct while it is the problem), then the lifespan wiring in Step 5 (trap 1). If you see a 307, the paths disagree — recheck trap 2. **Do not proceed to Task 2 until both tests pass.**
 
 - [ ] **Step 7: Confirm nothing else broke**
 
@@ -272,12 +329,13 @@ Expected: all pass. The lifespan change touches app startup, so a broad run matt
 - [ ] **Step 8: Commit**
 
 ```bash
-git add backend/pyproject.toml backend/app/mcp/ backend/app/main.py backend/tests/test_mcp_api.py
+git add backend/pyproject.toml backend/app/mcp/ backend/app/main.py backend/tests/
 git commit -m "mount mcp streamable http endpoint
 
 Proves the transport with a throwaway ping tool before any adapter
 depends on it. The host lifespan enters the session manager because a
-mounted sub-app's lifespan never runs.
+mounted sub-app's lifespan never runs, and the client fixture now runs
+that lifespan because ASGITransport does not.
 
 mcp SDK version: <paste the version and signatures from Step 1>"
 ```
@@ -292,6 +350,7 @@ Pure backend change, no MCP involvement. Adds `delete_strategy` to the shared re
 - Modify: `backend/app/services/chat_tool_service.py` (add tool definition, handler, `tools_for`, `surface` argument)
 - Modify: `backend/app/api/v1/chat.py:309`
 - Modify: `backend/tests/test_chat_tools_api.py:166`
+- Modify: `backend/tests/test_chat_tool_service.py:255-259`
 - Test: `backend/tests/test_tool_surfaces.py`
 
 **Interfaces:**
@@ -401,7 +460,33 @@ async def test_delete_strategy_reports_a_missing_strategy(
     )
 
     assert result == {"error": "Strategy not found"}
+
+
+@pytest.mark.asyncio
+async def test_delete_strategy_reports_a_strategy_that_still_has_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """There is no FK cascade, so this is the common case, not an edge case."""
+    rolled_back: list[bool] = []
+
+    async def delete_strategy(_db: object, _target: uuid.UUID) -> bool:
+        raise IntegrityError("DELETE", {}, Exception("violates foreign key constraint"))
+
+    class FakeDb:
+        async def rollback(self) -> None:
+            rolled_back.append(True)
+
+    monkeypatch.setattr(strategy_service, "delete_strategy", delete_strategy)
+
+    result = await chat_tool_service.execute_tool(
+        FakeDb(), "delete_strategy", {"strategy_id": str(uuid.uuid4())}, surface="mcp"
+    )
+
+    assert "still has runs" in result["error"]
+    assert rolled_back == [True]
 ```
+
+That test needs `from sqlalchemy.exc import IntegrityError` in its imports.
 
 - [ ] **Step 2: Run the tests and verify they fail**
 
@@ -421,8 +506,9 @@ In `backend/app/services/chat_tool_service.py`, append to `TOOL_DEFINITIONS` (af
         "function": {
             "name": "delete_strategy",
             "description": (
-                "Permanently delete a strategy. Its runs and trades go with it. This cannot "
-                "be undone, so confirm with the user before calling it."
+                "Permanently delete a strategy. This cannot be undone, so confirm with the "
+                "user before calling it. It fails if any run still references the strategy; "
+                "there is no cascade, so those runs must be deleted first."
             ),
             "parameters": {
                 "type": "object",
@@ -497,10 +583,25 @@ Add near the other handlers, after `_run_backtest`:
 ```python
 async def _delete_strategy(db: AsyncSession, args: dict[str, Any]) -> dict[str, Any]:
     strategy_id = _uuid_arg(args, "strategy_id")
-    deleted = await strategy_service.delete_strategy(db, strategy_id)
+    try:
+        deleted = await strategy_service.delete_strategy(db, strategy_id)
+    except IntegrityError as exc:
+        # runs.strategy_id has no ON DELETE CASCADE (migrations 001_initial.py:28) and there
+        # are no ORM relationships, so Postgres rejects the delete for any strategy that has
+        # been run. Roll back, or the session stays poisoned for the rest of the call.
+        await db.rollback()
+        raise ToolExecutionError(
+            "Strategy still has runs; delete them before deleting the strategy."
+        ) from exc
     if not deleted:
         raise ToolExecutionError("Strategy not found")
     return {"deleted": True, "strategy_id": str(strategy_id)}
+```
+
+`IntegrityError` is a `SQLAlchemyError`, not a `ValueError`, so `execute_tool`'s `except` tuple does not catch it. Left alone it escapes `dispatch` and takes down the MCP call rather than returning a message the model can act on. Add the import at the top of the module:
+
+```python
+from sqlalchemy.exc import IntegrityError
 ```
 
 And register it in `_HANDLERS`:
@@ -554,6 +655,26 @@ The stub `execute_tool` replacements in that file (lines 126, 189, 221, 253) tak
 
 ```python
     async def execute_tool(_db, name, arguments, surface="chat"):
+```
+
+There is a second stale assertion, in a different file. `backend/tests/test_chat_tool_service.py:255-259` reads:
+
+```python
+def test_tool_definitions_are_well_formed() -> None:
+    names = [tool["function"]["name"] for tool in chat_tool_service.TOOL_DEFINITIONS]
+    assert len(names) == len(set(names))
+    assert set(names) == set(chat_tool_service._HANDLERS)
+    assert "delete_strategy" not in names
+```
+
+Step 3 appends `delete_strategy` to `TOOL_DEFINITIONS`, so that last line now fails — the tool *is* in the shared registry, and being kept out of the chat surface by the filter is the whole design. Rewrite it to assert against the surface rather than the registry:
+
+```python
+def test_tool_definitions_are_well_formed() -> None:
+    names = [tool["function"]["name"] for tool in chat_tool_service.TOOL_DEFINITIONS]
+    assert len(names) == len(set(names))
+    assert set(names) == set(chat_tool_service._HANDLERS)
+    assert "delete_strategy" not in chat_tool_service.tool_names_for("chat")
 ```
 
 - [ ] **Step 9: Run the tests and verify they pass**
@@ -823,6 +944,7 @@ call, which is the one intentional behavioral difference from chat."
 
 **Files:**
 - Create: `backend/app/mcp/resources.py`
+- Modify: `backend/app/services/market_data_service.py:340-351` (`dataset_payload` gains `checksum`)
 - Test: `backend/tests/test_mcp_resources.py`
 
 **Interfaces:**
@@ -1011,6 +1133,41 @@ async def test_read_a_dataset_returns_its_provenance(
 
 
 @pytest.mark.asyncio
+async def test_read_a_run_includes_trades_and_dataset_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The resource is advertised as carrying trades and provenance; prove it does."""
+    run_id = uuid.uuid4()
+    dataset_id = uuid.uuid4()
+
+    async def build_prompt_context(_db: object, selector: dict[str, object]):
+        assert selector == {"type": "run", "run_id": str(run_id)}
+        return {
+            "context_type": "run",
+            "run": {"id": str(run_id), "params": {"execution": {"fill_mode": "next_open"}}},
+            "trades": {"total": 2, "included": 2, "items": [{"side": "buy"}, {"side": "sell"}]},
+        }
+
+    async def get_run(_db: object, _target: uuid.UUID):
+        return SimpleNamespace(id=run_id, dataset_id=dataset_id)
+
+    async def get_dataset(_db: object, _target: uuid.UUID):
+        return _dataset(dataset_id)
+
+    monkeypatch.setattr(
+        resources.chat_context_service, "build_prompt_context", build_prompt_context
+    )
+    monkeypatch.setattr(resources.run_service, "get_run", get_run)
+    monkeypatch.setattr(dataset_service, "get_dataset", get_dataset)
+
+    body = json.loads(await resources.read_resource(f"rewind://run/{run_id}"))
+
+    assert body["trades"]["total"] == 2
+    assert body["run"]["params"]["execution"]["fill_mode"] == "next_open"
+    assert body["dataset"]["source"] == "stooq"
+
+
+@pytest.mark.asyncio
 async def test_read_a_missing_record_raises_not_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1037,7 +1194,17 @@ docker compose exec backend pytest tests/test_mcp_resources.py -v
 
 Expected: FAIL with `ModuleNotFoundError: No module named 'app.mcp.resources'`.
 
-- [ ] **Step 3: Write the resources module**
+- [ ] **Step 3: Give `dataset_payload` the checksum it is documented to have**
+
+`market_data_service.dataset_payload` (market_data_service.py:340-351) returns id, name, symbols, timeframe, start_date, end_date, row_count, source, and file_path — but *not* checksum, which both the spec's resource table and the README table in Task 6 promise. The checksum is what `Run.dataset_version` pins for reproducibility, so it belongs in the provenance payload. Add one line:
+
+```python
+        "checksum": dataset.checksum,
+```
+
+No test asserts on this payload's exact shape, and the field is additive, so the chat surface simply gains it too. The alternative — dropping checksum from the spec, the plan, and the README — is the fallback if this turns out to be contentious; do not leave the three documents claiming a field the builder omits.
+
+- [ ] **Step 4: Write the resources module**
 
 Create `backend/app/mcp/resources.py`:
 
@@ -1198,10 +1365,22 @@ async def _load(db: Any, ref: ResourceRef) -> Any:
         return chat_context_service.strategy_payload(strategy)
 
     if ref.kind == "run":
+        # The run resource is documented as carrying trades, dataset provenance, and the
+        # execution config. run_payload alone has none of those, so this mirrors what the
+        # chat surface's own _get_run handler does (chat_tool_service.py:363-373) rather
+        # than assembling a second, thinner view of a run.
+        try:
+            context = await chat_context_service.build_prompt_context(
+                db, {"type": "run", "run_id": str(ref.id)}
+            )
+        except chat_context_service.ChatContextNotFoundError as exc:
+            raise ResourceNotFound(f"No run with id {ref.id}") from exc
         run = await run_service.get_run(db, ref.id)
-        if run is None:
-            raise ResourceNotFound(f"No run with id {ref.id}")
-        return chat_context_service.run_payload(run)
+        if run is not None and run.dataset_id is not None:
+            dataset = await dataset_service.get_dataset(db, run.dataset_id)
+            if dataset is not None:
+                context["dataset"] = market_data_service.dataset_payload(dataset)
+        return context
 
     dataset = await dataset_service.get_dataset(db, ref.id)
     if dataset is None:
@@ -1209,7 +1388,7 @@ async def _load(db: Any, ref: ResourceRef) -> Any:
     return market_data_service.dataset_payload(dataset)
 ```
 
-- [ ] **Step 4: Run the tests and verify they pass**
+- [ ] **Step 5: Run the tests and verify they pass**
 
 ```bash
 docker compose exec backend pytest tests/test_mcp_resources.py -v
@@ -1226,7 +1405,7 @@ If `chat_context_service.strategy_payload` or `run_payload` turn out to have dif
         return {"total": total, "items": [p for p in payloads if p is not None]}
 ```
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add backend/app/mcp/resources.py backend/tests/test_mcp_resources.py
@@ -1253,19 +1432,17 @@ Replaces the Task 1 throwaway `ping` tool with the real adapters.
 
 - [ ] **Step 1: Write the failing tests**
 
-Append to `backend/tests/test_mcp_api.py`:
+Add `import asyncio` to the existing import block at the *top* of `backend/tests/test_mcp_api.py` — appending it mid-file trips ruff E402 and I001 in Step 5. Then append the rest:
 
 ```python
-import asyncio
-
 TOOLS_LIST = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
 RESOURCES_LIST = {"jsonrpc": "2.0", "id": 3, "method": "resources/list", "params": {}}
 
 
 @pytest.mark.asyncio
 async def test_tools_list_advertises_the_mcp_surface(client: AsyncClient) -> None:
-    await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
-    response = await client.post("/mcp", json=TOOLS_LIST, headers=MCP_HEADERS)
+    headers = await open_session(client)
+    response = await client.post("/mcp", json=TOOLS_LIST, headers=headers)
 
     assert response.status_code == 200, response.text
     payload = parse_mcp_response(response.text)
@@ -1290,7 +1467,7 @@ async def test_tools_call_reaches_the_real_handler(
 
     monkeypatch.setattr(chat_tool_service, "execute_tool", execute_tool)
 
-    await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+    headers = await open_session(client)
     response = await client.post(
         "/mcp",
         json={
@@ -1299,7 +1476,7 @@ async def test_tools_call_reaches_the_real_handler(
             "method": "tools/call",
             "params": {"name": "list_strategies", "arguments": {}},
         },
-        headers=MCP_HEADERS,
+        headers=headers,
     )
 
     assert response.status_code == 200, response.text
@@ -1327,8 +1504,8 @@ async def test_resources_list_returns_the_collections(
 
     monkeypatch.setattr(mcp_resources, "list_resources", list_resources)
 
-    await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
-    response = await client.post("/mcp", json=RESOURCES_LIST, headers=MCP_HEADERS)
+    headers = await open_session(client)
+    response = await client.post("/mcp", json=RESOURCES_LIST, headers=headers)
 
     assert response.status_code == 200, response.text
     payload = parse_mcp_response(response.text)
@@ -1351,7 +1528,7 @@ async def test_concurrent_tool_calls_each_get_their_own_session(
 
     monkeypatch.setattr(chat_tool_service, "execute_tool", execute_tool)
 
-    await client.post("/mcp", json=INITIALIZE, headers=MCP_HEADERS)
+    headers = await open_session(client)
 
     def call(call_id: int, limit: int) -> Any:
         return client.post(
@@ -1362,7 +1539,7 @@ async def test_concurrent_tool_calls_each_get_their_own_session(
                 "method": "tools/call",
                 "params": {"name": "list_strategies", "arguments": {"limit": limit}},
             },
-            headers=MCP_HEADERS,
+            headers=headers,
         )
 
     first, second = await asyncio.gather(call(10, 1), call(11, 2))
@@ -1385,10 +1562,13 @@ In `backend/app/mcp/server.py`, delete the two placeholder handlers from Task 1 
 
 ```python
 import mcp.types as types
+from mcp.shared.exceptions import McpError
 
 from app.mcp import resources as mcp_resources
 from app.mcp import tools as mcp_tools
 ```
+
+Note the import path: `ErrorData` lives in `mcp.types`, but `McpError` does **not** — it is exported from `mcp.shared.exceptions`. `types.McpError` raises `AttributeError` on the first errored tool call.
 
 Then:
 
@@ -1403,7 +1583,7 @@ async def call_tool(name: str, arguments: dict[str, Any] | None) -> list[types.T
     outcome = await mcp_tools.dispatch(name, arguments)
     if outcome.is_error:
         # The low-level server turns an exception into a result with isError set.
-        raise types.McpError(
+        raise McpError(
             types.ErrorData(code=types.INTERNAL_ERROR, message=outcome.content[0].text)
         )
     return outcome.content
@@ -1422,10 +1602,11 @@ async def read_resource(uri: types.AnyUrl) -> str:
 **Verify the error-signalling mechanism against the installed SDK.** Some versions let a `call_tool` handler return `types.CallToolResult(content=..., isError=True)` directly, which is cleaner than raising. Check with:
 
 ```bash
-docker compose exec backend python -c "import mcp.types as t; print(hasattr(t, 'CallToolResult'), hasattr(t, 'McpError'))"
+docker compose exec backend python -c "import mcp.types as t; print(hasattr(t, 'CallToolResult'))"
+docker compose exec backend python -c "from mcp.shared.exceptions import McpError; print(McpError)"
 ```
 
-If `CallToolResult` is accepted as a return type by the installed `call_tool` decorator, return it instead of raising. Either way, the test asserting `isError` is what decides — make it pass, do not guess.
+If `CallToolResult` is accepted as a return type by the installed `call_tool` decorator, return it instead of raising — that is cleaner than an exception. If the `McpError` import fails too, grep the installed package for it rather than guessing at a third location. Either way, the test asserting `isError` is what decides — make it pass, do not guess.
 
 - [ ] **Step 4: Run the tests and verify they pass**
 
@@ -1540,3 +1721,5 @@ table, and the unauthenticated-on-localhost posture."
 **Naming consistency.** `tools_for` / `tool_names_for` / `MCP_ONLY_TOOLS` / `SURFACES` are used identically in Tasks 2, 3, and 5. `CallOutcome.content` / `.is_error` are consistent between Task 3's definition and Task 5's consumption. `parse_uri` / `list_resources` / `read_resource` / `InvalidResourceURI` / `ResourceNotFound` match between Task 4's definition and Task 5's wiring. `build_mcp_asgi_app` / `mcp_lifespan` / `SERVER_NAME` are stable from Task 1 through Task 5.
 
 **Known soft spots, called out rather than papered over.** Three places depend on the installed SDK and instruct the implementer to verify rather than trust this plan: the `StreamableHTTPSessionManager` import and signatures (Task 1 Step 1), the `call_tool` error-signalling mechanism (Task 5 Step 3), and the `types.Resource` / `types.AnyUrl` constructor shapes (Task 4). Task 4 Step 4 also warns that `chat_context_service`'s payload builder names must be read from the module rather than assumed. These are deliberate: the spec named SDK drift as the primary risk, and a plan that pretended certainty here would be worse than one that says where to look.
+
+**Four things this plan originally got wrong about the existing codebase**, now fixed and worth knowing about because each one fails in a way that points at the wrong culprit. The `client` fixture never ran the app's lifespan, so a correct mount still produced trap 1's error (Task 1, trap 4). `test_chat_tool_service.py:259` asserted `delete_strategy` was absent from the shared registry, which Task 2 deliberately changes (Task 2 Step 8). `dataset_payload` omitted the checksum three documents promised (Task 4 Step 3). And the run resource returned `run_payload`, which carries neither the trades nor the dataset it was advertised as carrying (Task 4 Step 4). Separately, `delete_strategy` has no FK cascade to lean on, so it raises an `IntegrityError` that `execute_tool` does not catch for any strategy that has been run (Task 2 Step 6) — the failure mode that would have shipped, since every test in Task 2 monkeypatches the real delete away.

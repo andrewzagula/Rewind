@@ -58,32 +58,65 @@ checksum. The OHLCV never leaves the backend.
 
 ### Indicators live in the engine
 
-New module `engine/indicators.py`. Pure functions over a bars DataFrame:
+New module `engine/indicators.py`, exposing **two shapes of the same definition**. The chart
+needs a whole column at once; a strategy sees one bar at a time and can never have a column.
 
 ```text
-sma(series, period) -> series
-ema(series, period) -> series
-rsi(series, period) -> series
+sma(values, period)      -> list, one entry per input bar, null through the warm-up
+ema(values, period)      -> list
+rsi(values, period)      -> list
+
+sma_last(values, period) -> float | None   the value at the final bar, or None if warming up
+ema_last(values, period) -> float | None
+rsi_last(values, period) -> float | None
 ```
 
+The vectorized form serves the bars API. The `_last` form is what strategies call, and the
+vectorized form is defined as repeated application of it, so the two cannot drift: one set
+of tests asserts `sma(values, p)[i] == sma_last(values[: i + 1], p)` across a real series.
+
+**Why two forms rather than one.** `Strategy.next(row, portfolio)` receives a single bar
+dict (`engine/strategy.py:16`) — there is no DataFrame in scope and never will be, because
+the executor streams bars. `SMACrossoverStrategy` accordingly computes a *scalar* for the
+current bar, `sum(self.closes[-fast_window:]) / fast_window`. A function returning a series
+cannot be substituted there without rebuilding a sequence on every bar, which is quadratic
+across a backtest and still would not be the same call. A vectorized-only module would be
+importable from strategy code and useless in it, which is how the guarantee below quietly
+fails to be a guarantee.
+
 The placement is the point. `engine/` rather than `backend/app/services/` means strategies
-can import them too, so the same `sma()` that draws the line on the chart is the one the
-strategy calls to decide. Every sample strategy currently hand-rolls its own rolling mean,
-which makes "the chart agrees with the engine" a hope rather than a guarantee. A shared
-function makes it structural.
+can import them too, so the same definition that draws the line on the chart is the one the
+strategy calls to decide. Today `SMACrossoverStrategy` hand-rolls a rolling mean and
+`RSIMeanReversionStrategy` hand-rolls an RSI, which makes "the chart agrees with the engine"
+a hope rather than a guarantee. A shared function makes it structural.
 
 If the chart drew SMA(10) with one windowing convention while the strategy computed it with
 another, the two would disagree by a bar, and the chart would quietly lie about your own
 entries. That is the failure this module exists to prevent, and it is the reason indicators
 are computed in the backend rather than by the charting library.
 
-Each function returns null for its warm-up period — the first `period - 1` bars for a
-moving average — never zero. Zero is a price, and a line that dives to the bottom of the
-pane makes every early trade look insane.
+**Conventions are pinned here, not left to the implementation**, because a plausible-looking
+choice on either side reintroduces exactly the divergence above:
 
-**Migrating the four sample strategies to import from `engine.indicators`** is what turns
-the parity from available to actual. It is four small files and it is separable; the module
-ships either way.
+- `sma` returns null for the first `period - 1` bars, then the mean of the trailing
+  `period` values. Never zero — zero is a price, and a line that dives to the bottom of the
+  pane makes every early trade look insane.
+- `ema` seeds with the SMA of the first `period` values, so it too is null for the first
+  `period - 1` bars, then applies `alpha = 2 / (period + 1)`.
+- `rsi` uses a **simple** mean of the up and down moves over the trailing `period` changes,
+  divided by `period` in both cases — matching what `RSIMeanReversionStrategy` already
+  computes — and is null until `period + 1` values exist, since it needs `period` changes.
+  This is deliberately *not* Wilder's smoothing. Wilder's is the more standard definition
+  and the one a from-scratch implementation drifts toward, but adopting it would put the
+  RSI pane a bar and a fraction away from the strategy that produced the fills drawn on the
+  same screen. If Wilder's is wanted later, the strategy and the indicator move together.
+
+**Migrating the sample strategies to import from `engine.indicators`** is what turns the
+parity from available to actual. Only two of the four are affected — `SMACrossoverStrategy`
+calls `sma_last` and `RSIMeanReversionStrategy` calls `rsi_last`. `BuyAndHoldStrategy`
+computes no indicator, and `MomentumStrategy` computes a lookback return
+(`close / closes[-lookback - 1] - 1`), which none of these three functions covers. It is
+separable; the module ships either way.
 
 ### Bars API
 
@@ -175,9 +208,24 @@ row count, checksum — above the chart and an indicator picker. This is the exp
 surface. Rows on the list page link to it.
 
 **`/runs/[id]` — chart added to the existing page.** It resolves `run.dataset_id`, requests
-bars over the run's date range, fetches `GET /runs/{id}/trades`, and passes them as markers:
-buys below the bar, sells above, each with quantity, fill price, fees, and realized P&L in
-its tooltip.
+bars over the run's date range, fetches the run's trades, and passes them as markers: buys
+below the bar, sells above, each with quantity, fill price, fees, and realized P&L in its
+tooltip.
+
+**The markers get their own fetch, not the trades table's.** The page already holds a
+`trades` state, but it is one page of the table below — `TRADE_PAGE_SIZE = 25`
+(`frontend/src/app/runs/[id]/page.tsx:22`), refetched and replaced whenever the user pages
+or re-sorts. Reusing it would draw 25 of a run's 380 fills, swap which 25 when the user
+clicks to page 2, and scatter an arbitrary 25 across unrelated bars the moment someone sorts
+the table by P&L. So the chart issues a separate request, always
+`sort_by=timestamp&sort_dir=asc&offset=0`, held in its own state and untouched by the
+table's controls. `limit` is passed explicitly as `MAX_CHART_TRADES = 1000` — the endpoint
+defaults to 100 (`backend/app/services/run_service.py:111`), so omitting it truncates
+silently at a number that looks like a plausible trade count.
+
+A run with more fills than that renders the first 1000 chronologically and says so above the
+chart, rather than trimming in silence. That note is the whole point of the cap: a chart
+that quietly drops fills is worse than one that admits it did.
 
 The chart goes above the existing equity and drawdown charts. Price and fills first — what
 happened — then equity, the consequence. Recharts is untouched.
@@ -199,12 +247,14 @@ to chart. That run shows its existing metrics and a short note, and makes no bar
 | Unknown indicator name, period out of bounds, too many indicators | 422 naming the offending spec |
 | Valid range containing no bars | 200 with empty `bars`; the chart renders an empty state, not an endless spinner |
 | Run has no `dataset_id` | Run page shows a note; no request made |
+| Run has more than `MAX_CHART_TRADES` fills | First 1000 chronologically are drawn, with a visible note saying so |
 
 ## Testing
 
 | File | Covers |
 | --- | --- |
-| `engine/tests/test_indicators.py` | `sma`, `ema`, `rsi` against hand-computed fixtures; warm-up returns null, not zero; a series shorter than the period |
+| `engine/tests/test_indicators.py` | `sma`, `ema`, `rsi` against hand-computed fixtures; warm-up returns null, not zero; a series shorter than the period; the vectorized and `_last` forms agree at every index |
+| `engine/tests/test_sample_strategy_library.py` | **Extended** — the migrated `SMACrossoverStrategy` and `RSIMeanReversionStrategy` produce the same signals on a real bar series as they did before the migration |
 | `backend/tests/test_datasets_bars_api.py` | Happy path; unknown dataset; missing file; malformed and reversed dates; a SQL string in `start`; unknown indicator; period out of bounds; too many indicators; empty range |
 
 **The frontend has no test runner.** `frontend/package.json` has `dev`, `build`, `start`,
@@ -215,7 +265,15 @@ named under Risks, and adding a frontend test stack stays out of scope. If it is
 later for other reasons, the first test worth writing is that the component mounts and
 unmounts without leaking a chart instance.
 
-Two tests matter more than the others.
+Three tests matter more than the others.
+
+The **agreement test** — `sma(values, p)[i] == sma_last(values[: i + 1], p)` for every `i`,
+and the same for `ema` and `rsi`, over a real bar series rather than a toy one. This is the
+only mechanical proof that the chart and the strategy share a definition. Everything else in
+this section is about the chart being *correct*; this one is about the chart and the engine
+being *the same*, which is the thing the module exists for. Without it, the parity claim is
+back to being a hope, and the failure is silent: both sides render, both look plausible, and
+the RSI pane's oversold crossings simply do not land on the bars where the strategy bought.
 
 The **warm-up test** on `rsi` and the moving averages. An indicator that silently returns 0
 for its first N bars still renders — the chart looks fine, the line just dives to the floor
