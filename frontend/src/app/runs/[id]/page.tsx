@@ -15,6 +15,7 @@ import {
   YAxis,
 } from "recharts";
 import { InlineProgress, LoadingPanel, SkeletonBlock } from "@/components/progress";
+import RunPriceChart from "@/components/run-price-chart";
 import RunStatusBadge from "@/components/run-status-badge";
 import { apiFetch } from "@/lib/api";
 import type { Dataset, ExecutionSettings, RejectedOrder, Run, Trade } from "@/lib/types";
@@ -522,6 +523,20 @@ export default function RunDetailPage({
         </section>
       ) : activeRun ? (
         <PendingMetricsPanel />
+      ) : null}
+
+      {run.status === "completed" ? (
+        <section className="mt-8">
+          <h2 className="text-lg font-semibold">Price &amp; Fills</h2>
+          <div className="mt-4">
+            <RunPriceChart
+              run={run}
+              dataset={dataset}
+              start={chartData[0]?.timestamp.slice(0, 10) || undefined}
+              end={chartData[chartData.length - 1]?.timestamp.slice(0, 10) || undefined}
+            />
+          </div>
+        </section>
       ) : null}
 
       {run.status === "completed" && chartData.length > 0 ? (

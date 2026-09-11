@@ -86,6 +86,14 @@ Three ways to add data:
 - Chat: ask for a backtest on a symbol; the assistant fetches data when no real dataset exists.
 - Script: `docker compose exec backend python scripts/fetch_market_data.py NVDA --start 2015-01-01`
 
+## Charts
+
+Every dataset has a page, linked from the Datasets list: its provenance — source, date range, bar count, checksum — above a candlestick chart. Toggle SMA 20, 50 and 200, EMA 20, and RSI 14. Moving averages draw over price; RSI gets its own pane.
+
+A completed run's page adds the same chart over the dates the run traded, with every fill marked: buys below the bar, sells above. Hover a marker for quantity, fill price, fees, and realized P&L. With the default `next_open` fill mode a marker sits on the bar *after* the one that produced the signal — the execution model, visible. Runs with more than 1,000 fills show the first 1,000 and say so.
+
+Indicators are computed by `engine.indicators`, the same functions strategies call from `next()` (`sma_last`, `ema_last`, `rsi_last`), so the chart and a strategy cannot disagree about a value. RSI is the simple-average form the sample RSI strategy uses, not Wilder's smoothing.
+
 ## Execution Model
 
 Every run simulates how orders would actually fill and what they would cost. The default is a conservative US retail account trading liquid stocks:
@@ -266,6 +274,7 @@ Primary endpoints:
 - `GET /api/v1/datasets`
 - `POST /api/v1/datasets/fetch`
 - `GET /api/v1/datasets/{dataset_id}`
+- `GET /api/v1/datasets/{dataset_id}/bars?start=&end=&indicators=sma:20,rsi:14`
 - `GET /api/v1/compare?run_ids=<uuid>,<uuid>`
 - `POST /api/v1/chat`
 - `GET /api/v1/chat/sessions`
