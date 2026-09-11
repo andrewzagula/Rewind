@@ -8,6 +8,7 @@ from pathlib import Path
 from queue import Empty
 from typing import Any
 
+import pandas as pd
 from arq.connections import RedisSettings
 
 from app.core.config import settings
@@ -180,6 +181,28 @@ def execute_backtest_with_timeout(
     return payload["result"]
 
 
+def _trade_timestamp(raw: Any) -> datetime:
+    """Coerce a trade timestamp to a tz-aware UTC ``datetime``.
+
+    ``engine.data_loader`` returns tz-naive ``pandas.Timestamp`` values (a
+    bar's calendar date at midnight, DuckDB -> pandas), which asyncpg
+    refuses for the ``TIMESTAMP WITH TIME ZONE`` trades.timestamp column.
+    A naive value carries no timezone information, so treat it as UTC;
+    that keeps the same calendar date the frontend reads from the stored
+    instant. Accepts a ``pandas.Timestamp``, a ``datetime``, or an ISO
+    string; falls back to now (UTC) when missing.
+    """
+    if raw is None:
+        return datetime.now(UTC)
+    if isinstance(raw, str):
+        raw = pd.Timestamp(raw)
+    if isinstance(raw, pd.Timestamp):
+        raw = raw.to_pydatetime()
+    if raw.tzinfo is None:
+        return raw.replace(tzinfo=UTC)
+    return raw.astimezone(UTC)
+
+
 def _trade_metadata(trade: dict[str, Any]) -> dict[str, Any]:
     """Execution details worth keeping per trade, in JSON-safe form."""
     keys = (
@@ -245,7 +268,7 @@ async def run_backtest(ctx: dict, run_id: str) -> dict:
                     side=t["side"],
                     quantity=t["quantity"],
                     price=t["price"],
-                    timestamp=t.get("timestamp", datetime.now(UTC)),
+                    timestamp=_trade_timestamp(t.get("timestamp")),
                     pnl=t.get("pnl", 0),
                     fees=t.get("fees", 0),
                     metadata_=_trade_metadata(t),
@@ -268,6 +291,7 @@ async def run_backtest(ctx: dict, run_id: str) -> dict:
 
         except Exception as e:
             logger.exception("Run %s failed", run_id)
+            await db.rollback()
             run.status = "failed"
             run.error = str(e)
             run.completed_at = datetime.now(UTC)
