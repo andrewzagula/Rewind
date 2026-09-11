@@ -1,21 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { InlineProgress, SkeletonBlock } from "@/components/progress";
 import { apiFetch } from "@/lib/api";
+import { formatDate, sourceBadge } from "@/lib/dataset-format";
 import type { Dataset, DatasetFetchRequest, ListResponse } from "@/lib/types";
-
-function formatDate(value: string): string {
-  return value ? value.slice(0, 10) : "-";
-}
-
-function sourceBadge(source: string): { label: string; className: string } {
-  if (!source) return { label: "unknown", className: "border-zinc-700 bg-zinc-900 text-zinc-400" };
-  if (source === "synthetic") {
-    return { label: "synthetic", className: "border-amber-800 bg-amber-950/30 text-amber-300" };
-  }
-  return { label: source, className: "border-green-800 bg-green-950/30 text-green-300" };
-}
 
 export default function DatasetsPage() {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
@@ -210,7 +200,14 @@ export default function DatasetsPage() {
                   const badge = sourceBadge(dataset.source);
                   return (
                     <tr key={dataset.id} className="border-t border-zinc-800">
-                      <td className="px-4 py-3 font-medium text-zinc-100">{dataset.name}</td>
+                      <td className="px-4 py-3 font-medium">
+                        <Link
+                          href={`/datasets/${dataset.id}`}
+                          className="text-blue-400 hover:text-blue-300 hover:underline"
+                        >
+                          {dataset.name}
+                        </Link>
+                      </td>
                       <td className="px-4 py-3 text-zinc-300">{dataset.symbols.join(", ")}</td>
                       <td className="px-4 py-3 text-zinc-300">{dataset.timeframe}</td>
                       <td className="px-4 py-3 text-zinc-300">

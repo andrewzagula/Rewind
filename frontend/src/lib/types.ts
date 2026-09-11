@@ -281,3 +281,44 @@ export interface DatasetFetchRequest {
   start_date?: string;
   end_date?: string;
 }
+
+/** One daily bar. `time` is a YYYY-MM-DD business day. */
+export interface Bar {
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface IndicatorPoint {
+  time: string;
+  value: number;
+}
+
+/** An indicator line. The backend decides the pane: overlays share the price pane. */
+export interface IndicatorSeries {
+  key: string;
+  kind: "overlay" | "oscillator";
+  values: IndicatorPoint[];
+}
+
+export interface BarsResponse {
+  dataset_id: string;
+  symbol: string;
+  timeframe: string;
+  bars: Bar[];
+  indicators: IndicatorSeries[];
+}
+
+/** A trade drawn on the price chart. Numbers here are real numbers, not API strings. */
+export interface FillMarker {
+  id: string;
+  time: string;
+  side: "buy" | "sell";
+  quantity: number;
+  price: number;
+  fees: number;
+  pnl: number;
+}
