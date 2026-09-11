@@ -1,10 +1,12 @@
 import uuid
+from datetime import date
 
 from fastapi import APIRouter, HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from app.core.deps import DbSession
-from app.schemas.dataset import DatasetFetchRequest, DatasetResponse
-from app.services import dataset_service, market_data_service
+from app.schemas.dataset import BarsResponse, DatasetFetchRequest, DatasetResponse
+from app.services import bars_service, dataset_service, market_data_service
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
@@ -39,3 +41,39 @@ async def get_dataset(dataset_id: uuid.UUID, db: DbSession) -> DatasetResponse:
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
     return DatasetResponse.model_validate(dataset)
+
+
+@router.get("/{dataset_id}/bars", response_model=BarsResponse)
+async def get_dataset_bars(
+    dataset_id: uuid.UUID,
+    db: DbSession,
+    start: date | None = None,
+    end: date | None = None,
+    indicators: str = "",
+) -> BarsResponse:
+    """Daily bars plus indicator series, aligned to the same bars.
+
+    `start` and `end` are typed `date`, so FastAPI rejects anything else with a 422 before
+    this body runs. That is the guard for the f-string SQL inside engine.data_loader.
+    """
+    if start is not None and end is not None and start > end:
+        raise HTTPException(status_code=422, detail="start must be on or before end")
+    try:
+        specs = bars_service.parse_indicator_specs(indicators)
+    except bars_service.IndicatorSpecError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    dataset = await dataset_service.get_dataset(db, dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+    try:
+        payload = await run_in_threadpool(
+            bars_service.build_bars_payload, dataset, start, end, specs
+        )
+    except bars_service.DatasetFileMissingError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Data file for this dataset is missing: {exc}. Fetch the symbol again.",
+        ) from exc
+    return BarsResponse.model_validate(payload)
