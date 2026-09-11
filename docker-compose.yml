@@ -12,6 +12,7 @@ services:
       - ./llm:/app/llm
       - ./data:/app/data
       - ./scripts:/app/scripts
+      - ./frontend/src/lib:/app/frontend/src/lib:ro
     depends_on:
       postgres:
         condition: service_healthy
