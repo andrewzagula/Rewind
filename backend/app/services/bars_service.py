@@ -75,10 +75,10 @@ def parse_indicator_specs(raw: str) -> list[IndicatorSpec]:
         spec = IndicatorSpec(name=name, period=period)
         if spec not in specs:
             specs.append(spec)
-    if len(specs) > MAX_INDICATORS:
-        raise IndicatorSpecError(
-            f"At most {MAX_INDICATORS} indicators per request; got {len(specs)}."
-        )
+            if len(specs) > MAX_INDICATORS:
+                raise IndicatorSpecError(
+                    f"At most {MAX_INDICATORS} indicators per request; got {len(specs)}."
+                )
     return specs
 
 

@@ -31,6 +31,7 @@ export default function RunPriceChart({
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (!run.dataset_id) return;
     let current = true;
     const query = new URLSearchParams({
       limit: String(MAX_CHART_TRADES),
@@ -50,7 +51,7 @@ export default function RunPriceChart({
     return () => {
       current = false;
     };
-  }, [run.id]);
+  }, [run.id, run.dataset_id]);
 
   if (!run.dataset_id) {
     return (
@@ -92,12 +93,22 @@ export default function RunPriceChart({
   );
 }
 
+// Same normalization as the run page's local toDateKey (frontend/src/app/runs/[id]/page.tsx):
+// parse as a Date and take the UTC calendar day, falling back to the raw string's first 10
+// characters if it doesn't parse.
+function toDateKey(value: unknown): string {
+  if (!value) return "";
+  const parsed = new Date(String(value));
+  if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+  return String(value).slice(0, 10);
+}
+
 function toFillMarker(trade: Trade): FillMarker {
   // Decimal columns arrive from the API as strings ("136.418175") despite the Trade type
   // saying number. Convert here, once, so the chart only ever sees numbers.
   return {
     id: trade.id,
-    time: String(trade.timestamp).slice(0, 10),
+    time: toDateKey(trade.timestamp),
     side: trade.side,
     quantity: Number(trade.quantity),
     price: Number(trade.price),

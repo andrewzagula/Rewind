@@ -190,9 +190,10 @@ def _trade_timestamp(raw: Any) -> datetime:
     A naive value carries no timezone information, so treat it as UTC;
     that keeps the same calendar date the frontend reads from the stored
     instant. Accepts a ``pandas.Timestamp``, a ``datetime``, or an ISO
-    string; falls back to now (UTC) when missing.
+    string; falls back to now (UTC) when missing (``None`` or an empty
+    string -- ``pd.Timestamp("")`` is ``NaT``, not a usable timestamp).
     """
-    if raw is None:
+    if not raw:
         return datetime.now(UTC)
     if isinstance(raw, str):
         raw = pd.Timestamp(raw)

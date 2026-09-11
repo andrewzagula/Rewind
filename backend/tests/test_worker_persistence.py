@@ -206,3 +206,37 @@ async def test_run_backtest_falls_back_to_now_utc_when_trade_has_no_timestamp(
     saved_timestamp = saved_trades[0].timestamp
     assert saved_timestamp.tzinfo is not None
     assert before <= saved_timestamp <= after
+
+
+@pytest.mark.asyncio
+async def test_run_backtest_falls_back_to_now_utc_when_trade_timestamp_is_empty_string(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _make_run()
+    strategy = _make_strategy()
+    db = _FakeDb(run, strategy)
+    _patch_session(monkeypatch, db)
+
+    trade = {
+        "symbol": "AAPL",
+        "side": "buy",
+        "quantity": 1,
+        "price": 100.0,
+        "timestamp": "",
+        "pnl": 0,
+        "fees": 0,
+    }
+    monkeypatch.setattr(
+        worker, "execute_backtest_with_timeout", lambda **_kwargs: _canned_result([trade])
+    )
+
+    before = datetime.now(UTC)
+    result = await worker.run_backtest({}, str(run.id))
+    after = datetime.now(UTC)
+
+    assert result["status"] == "completed"
+    saved_trades = [obj for obj in db.added if isinstance(obj, worker.Trade)]
+    assert len(saved_trades) == 1
+    saved_timestamp = saved_trades[0].timestamp
+    assert saved_timestamp.tzinfo is not None
+    assert before <= saved_timestamp <= after

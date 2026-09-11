@@ -92,7 +92,9 @@ Every dataset has a page, linked from the Datasets list: its provenance — sour
 
 A completed run's page adds the same chart over the dates the run traded, with every fill marked: buys below the bar, sells above. Hover a marker for quantity, fill price, fees, and realized P&L. With the default `next_open` fill mode a marker sits on the bar *after* the one that produced the signal — the execution model, visible. Runs with more than 1,000 fills show the first 1,000 and say so.
 
-Indicators are computed by `engine.indicators`, the same functions strategies call from `next()` (`sma_last`, `ema_last`, `rsi_last`), so the chart and a strategy cannot disagree about a value. RSI is the simple-average form the sample RSI strategy uses, not Wilder's smoothing.
+Indicators are computed by `engine.indicators`, the same functions strategies call from `next()` (`sma_last`, `ema_last`, `rsi_last`), so the chart and a strategy cannot disagree about a value. RSI is the simple-average form the sample RSI strategy uses, not Wilder's smoothing. `sma_last` and `rsi_last` only look at the trailing window; `ema_last` recomputes from the first bar on every call, so on very long histories it can dominate a backtest's run time.
+
+Upgrading an existing stack: the frontend's dependencies live in a Docker volume that survives rebuilds, so after pulling this change run `docker compose up -d --build --renew-anon-volumes frontend`.
 
 ## Execution Model
 

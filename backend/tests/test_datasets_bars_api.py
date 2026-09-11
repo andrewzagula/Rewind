@@ -132,8 +132,9 @@ async def test_a_missing_parquet_file_is_a_404_naming_the_file(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("param", ["start", "end"])
 @pytest.mark.parametrize(
-    "start",
+    "value",
     [
         "not-a-date",
         "2024-13-01",
@@ -142,13 +143,13 @@ async def test_a_missing_parquet_file_is_a_404_naming_the_file(
         "2024-01-01'; DROP TABLE x; --",
     ],
 )
-async def test_a_start_that_is_not_a_date_is_rejected_before_any_query(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, start: str
+async def test_a_date_param_that_is_not_a_date_is_rejected_before_any_query(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch, param: str, value: str
 ) -> None:
     dataset = _dataset()
     _serve(monkeypatch, dataset)
 
-    response = await client.get(f"/api/v1/datasets/{dataset.id}/bars", params={"start": start})
+    response = await client.get(f"/api/v1/datasets/{dataset.id}/bars", params={param: value})
 
     assert response.status_code == 422
 
@@ -194,6 +195,25 @@ async def test_bad_indicator_specs_are_422_naming_the_offender(
 
     assert response.status_code == 422
     assert named in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_indicator_cap_is_enforced_before_parsing_later_specs(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Seven valid, distinct specs followed by a malformed token. If the cap were only
+    # checked after the whole string is parsed, the malformed token would be reached first
+    # and its own error would win. The cap must fire as soon as the 7th spec is appended.
+    dataset = _dataset()
+    _serve(monkeypatch, dataset)
+
+    response = await client.get(
+        f"/api/v1/datasets/{dataset.id}/bars",
+        params={"indicators": "sma:2,sma:3,sma:4,sma:5,sma:6,sma:7,sma:8,not-a-spec"},
+    )
+
+    assert response.status_code == 422
+    assert "At most 6" in response.json()["detail"]
 
 
 @pytest.mark.asyncio
