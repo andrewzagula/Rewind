@@ -71,8 +71,9 @@ ema_last(values, period) -> float | None
 rsi_last(values, period) -> float | None
 ```
 
-The vectorized form serves the bars API. The `_last` form is what strategies call, and the
-vectorized form is defined as repeated application of it, so the two cannot drift: one set
+The vectorized form serves the bars API. The `_last` form is what strategies call. Both forms
+are built on one shared computation — a per-bar helper for `sma` and `rsi`, and for `ema` the
+series form itself, whose `_last` is just its final value — so the two cannot drift: one set
 of tests asserts `sma(values, p)[i] == sma_last(values[: i + 1], p)` across a real series.
 
 **Why two forms rather than one.** `Strategy.next(row, portfolio)` receives a single bar

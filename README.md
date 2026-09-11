@@ -57,7 +57,7 @@ docker compose up --build
 In another terminal, run the database migrations:
 
 ```bash
-docker compose exec backend alembic -c migrations/alembic.ini upgrade head
+docker compose exec backend python -m alembic -c migrations/alembic.ini upgrade head
 ```
 
 Fetch real daily price history for the starter tickers (no API key needed):
@@ -245,7 +245,7 @@ Useful commands:
 docker compose up --build
 
 # Run database migrations
-docker compose exec backend alembic -c migrations/alembic.ini upgrade head
+docker compose exec backend python -m alembic -c migrations/alembic.ini upgrade head
 
 # Run Python tests in the backend container
 docker compose exec backend pytest tests engine/tests llm/tests
