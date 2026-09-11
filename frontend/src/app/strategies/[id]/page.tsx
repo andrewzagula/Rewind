@@ -220,7 +220,12 @@ export default function StrategyDetailPage({
   }
 
   async function handleDelete() {
-    if (!confirm("Delete this strategy? This cannot be undone.")) return;
+    if (
+      !confirm(
+        "Delete this strategy and all of its backtest runs and trades? This cannot be undone."
+      )
+    )
+      return;
     try {
       await apiFetch(`/api/v1/strategies/${id}`, { method: "DELETE" });
       router.push("/strategies");

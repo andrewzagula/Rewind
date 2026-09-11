@@ -1,9 +1,12 @@
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.message import Message
+from app.models.run import Run
 from app.models.strategy import Strategy
+from app.models.trade import Trade
 from app.schemas.strategy import StrategyCreate, StrategyUpdate
 from app.services.strategy_validation_service import validate_strategy_code_for_api
 
@@ -50,9 +53,21 @@ async def update_strategy(
 
 
 async def delete_strategy(db: AsyncSession, strategy_id: uuid.UUID) -> bool:
+    """Delete a strategy along with its runs and their trades, in one transaction.
+
+    None of the foreign keys pointing at a strategy's runs cascade, so dependents are
+    cleared first. Chat messages are unlinked from those runs rather than deleted, so
+    conversations survive the strategy they discussed.
+    """
     strategy = await db.get(Strategy, strategy_id)
     if strategy is None:
         return False
+    run_ids = select(Run.id).where(Run.strategy_id == strategy_id)
+    await db.execute(
+        update(Message).where(Message.linked_run_id.in_(run_ids)).values(linked_run_id=None)
+    )
+    await db.execute(delete(Trade).where(Trade.run_id.in_(run_ids)))
+    await db.execute(delete(Run).where(Run.strategy_id == strategy_id))
     await db.delete(strategy)
     await db.commit()
     return True

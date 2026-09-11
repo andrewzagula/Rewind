@@ -267,7 +267,7 @@ function actionSummary(action: ChatAction): string {
 
   if (action.type === "delete_strategy" && isDeleteStrategyPayload(action.payload)) {
     const name = action.payload.strategy_name ? ` "${action.payload.strategy_name}"` : "";
-    return `Permanently delete strategy${name} ${action.payload.strategy_id.slice(0, 8)}... This cannot be undone.`;
+    return `Permanently delete strategy${name} ${action.payload.strategy_id.slice(0, 8)}... and all of its backtest runs and trades. This cannot be undone.`;
   }
 
   return "Action payload is invalid";
