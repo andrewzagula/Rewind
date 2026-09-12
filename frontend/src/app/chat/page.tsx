@@ -3,6 +3,9 @@
 import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
 import { InlineProgress, SkeletonBlock, SkeletonText } from "@/components/progress";
 import { useChatSession } from "@/components/chat/use-chat-session";
+import { Composer } from "@/components/chat/composer";
+import { ConversationSwitcher } from "@/components/chat/conversation-switcher";
+import { MessageList } from "@/components/chat/message-list";
 import type {
   ChatAction,
   ChatToolActivity,
@@ -130,14 +133,6 @@ function ChatPageClient() {
   // The page has no page-context of its own; show whatever the conversation carries.
   const activeContextLabel = contextLabel(getChatContext(selectedSession?.context));
 
-  async function sendMessage(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const text = input.trim();
-    if (!text || sending) return;
-    setInput("");
-    await send(text, null);
-  }
-
   return (
     <div className="mx-auto grid w-full max-w-6xl flex-1 gap-6 px-6 py-10 lg:grid-cols-[18rem_1fr]">
       <aside className="border-b border-zinc-800 pb-5 lg:min-h-[32rem] lg:border-b-0 lg:border-r lg:pb-0 lg:pr-4">
@@ -154,44 +149,14 @@ function ChatPageClient() {
           </button>
         </div>
 
-        <div className="mt-5 space-y-2">
-          {loadingSessions ? (
-            <SessionListSkeleton />
-          ) : sessions.length === 0 ? (
-            <p className="text-sm text-zinc-500">No sessions yet</p>
-          ) : (
-            sessions.map((session) => (
-              <div
-                key={session.id}
-                className={`rounded border p-3 ${
-                  session.id === selectedSessionId
-                    ? "border-blue-700 bg-blue-950/30"
-                    : "border-zinc-800 bg-zinc-900"
-                }`}
-              >
-                <button
-                  onClick={() => void loadSession(session.id)}
-                  className="block w-full text-left"
-                >
-                  <span className="block text-sm font-medium text-zinc-100">
-                    {sessionLabel(session)}
-                  </span>
-                  <span className="mt-1 block text-xs text-zinc-500">
-                    {session.message_count} messages
-                  </span>
-                  <span className="mt-1 block text-xs text-zinc-500">
-                    {formatDateTime(session.last_message_at ?? session.updated_at)}
-                  </span>
-                </button>
-                <button
-                  onClick={() => void deleteSession(session.id)}
-                  className="mt-3 text-xs text-zinc-500 hover:text-red-300"
-                >
-                  Delete
-                </button>
-              </div>
-            ))
-          )}
+        <div className="mt-5">
+          <ConversationSwitcher
+            sessions={sessions}
+            selectedSessionId={selectedSessionId}
+            loading={loadingSessions}
+            onSelect={(id) => void loadSession(id)}
+            onDelete={(id) => void deleteSession(id)}
+          />
         </div>
       </aside>
 
@@ -230,285 +195,32 @@ function ChatPageClient() {
         ) : null}
 
         <section className="mt-5 flex-1 overflow-y-auto">
-          {loadingMessages ? (
-            <MessageListSkeleton />
-          ) : messages.length === 0 && !streamingText && !sending ? (
-            <div className="rounded border border-zinc-800 bg-zinc-900 p-5 text-sm text-zinc-500">
-              No messages yet
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {messages.map((message) => (
-                <MessageBubble
-                  key={message.id}
-                  message={message}
-                  onUseGeneratedStrategy={useGeneratedStrategy}
-                  onConfirmAction={confirmAction}
-                  onCancelAction={cancelAction}
-                  busyActionKey={actionBusyKey}
-                  actionProgress={actionProgress}
-                />
-              ))}
-              {sending ? (
-                <StreamingAssistantMessage content={streamingText} tools={streamingTools} />
-              ) : null}
-            </div>
-          )}
+          <MessageList
+            messages={messages}
+            loading={loadingMessages}
+            sending={sending}
+            streamingText={streamingText}
+            streamingTools={streamingTools}
+            actionBusyKey={actionBusyKey}
+            actionProgress={actionProgress}
+            onConfirmAction={confirmAction}
+            onCancelAction={cancelAction}
+            onUseGeneratedStrategy={useGeneratedStrategy}
+          />
         </section>
 
-        <form onSubmit={sendMessage} className="mt-5 border-t border-zinc-800 pt-4">
-          <textarea
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            disabled={sending}
-            rows={4}
-            className="w-full resize-none rounded border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-blue-600 disabled:opacity-60"
-            placeholder="Message Rewind"
-          />
-          <div className="mt-3 flex justify-end">
-            <button
-              type="submit"
-              disabled={!input.trim() || sending}
-              className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
-            >
-              {sending ? "Sending..." : "Send"}
-            </button>
-          </div>
-        </form>
+        <Composer
+          value={input}
+          onChange={setInput}
+          disabled={sending}
+          onSubmit={() => {
+            const text = input.trim();
+            if (!text || sending) return;
+            setInput("");
+            void send(text, null);
+          }}
+        />
       </main>
-    </div>
-  );
-}
-
-function MessageBubble({
-  message,
-  onUseGeneratedStrategy,
-  onConfirmAction,
-  onCancelAction,
-  busyActionKey,
-  actionProgress,
-}: {
-  message: ChatMessage;
-  onUseGeneratedStrategy: (message: ChatMessage, generated: GeneratedStrategyMetadata) => void;
-  onConfirmAction: (message: ChatMessage, action: ChatAction) => void;
-  onCancelAction: (message: ChatMessage, action: ChatAction) => void;
-  busyActionKey: string | null;
-  actionProgress: Record<string, ActionProgress>;
-}) {
-  const isUser = message.role === "user";
-  const generatedStrategy = isUser ? null : getGeneratedStrategyMetadata(message);
-  const assistantActions = isUser ? [] : getAssistantActions(message);
-  const toolActivity = isUser ? [] : getToolActivity(message);
-  const visibleContent = isUser ? message.content : stripActionBlocks(message.content);
-
-  return (
-    <div
-      className={`rounded border p-4 ${
-        isUser ? "border-blue-800 bg-blue-950/30" : "border-zinc-800 bg-zinc-900"
-      }`}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-medium uppercase text-zinc-500">
-          {isUser ? "You" : "Assistant"}
-        </p>
-        <p className="text-xs text-zinc-600">{formatDateTime(message.created_at)}</p>
-      </div>
-      {toolActivity.length > 0 ? <ToolActivityList tools={toolActivity} className="mt-3" /> : null}
-      {visibleContent ? (
-        <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-zinc-100">
-          {visibleContent}
-        </p>
-      ) : null}
-      {generatedStrategy?.valid ? (
-        <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-zinc-800 pt-4">
-          <button
-            onClick={() => onUseGeneratedStrategy(message, generatedStrategy)}
-            className="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-500"
-          >
-            Review generated strategy
-          </button>
-          <span className="text-xs text-zinc-500">
-            {generatedStrategy.class_name ?? "Strategy"} will open as an unsaved draft.
-          </span>
-        </div>
-      ) : null}
-      {assistantActions.length > 0 ? (
-        <div className="mt-4 space-y-3 border-t border-zinc-800 pt-4">
-          {assistantActions.map((action) => (
-            <ActionCard
-              key={action.id}
-              message={message}
-              action={action}
-              onConfirm={onConfirmAction}
-              onCancel={onCancelAction}
-              busy={busyActionKey === `${message.id}:${action.id}`}
-              disabled={busyActionKey !== null}
-              progress={actionProgress[`${message.id}:${action.id}`]}
-            />
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function StreamingAssistantMessage({
-  content,
-  tools,
-}: {
-  content: string;
-  tools: ChatToolActivity[];
-}) {
-  const activeTool = tools.find((tool) => tool.status === "running");
-  const progressLabel = activeTool ? toolLabel(activeTool.name) : "Assistant is responding";
-
-  return (
-    <div className="rounded border border-blue-900/70 bg-blue-950/20 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-medium uppercase text-blue-300">Assistant</p>
-        <InlineProgress label={progressLabel} className="text-xs" />
-      </div>
-      {tools.length > 0 ? <ToolActivityList tools={tools} className="mt-3" /> : null}
-      {content ? (
-        <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-zinc-100">{content}</p>
-      ) : tools.length === 0 ? (
-        <p className="mt-2 text-sm text-zinc-500">Waiting for the first response chunk...</p>
-      ) : null}
-    </div>
-  );
-}
-
-function ToolActivityList({
-  tools,
-  className = "",
-}: {
-  tools: ChatToolActivity[];
-  className?: string;
-}) {
-  return (
-    <ul className={`space-y-1.5 ${className}`}>
-      {tools.map((tool) => {
-        const argumentsText = toolArgumentsText(tool);
-        const statusClass =
-          tool.status === "failed"
-            ? "border-red-800 bg-red-950/30 text-red-300"
-            : tool.status === "completed"
-              ? "border-green-800 bg-green-950/30 text-green-300"
-              : "border-amber-800 bg-amber-950/30 text-amber-300";
-        return (
-          <li
-            key={tool.id}
-            className="flex flex-wrap items-start gap-2 rounded border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs"
-          >
-            <span className={`rounded border px-1.5 py-0.5 font-medium ${statusClass}`}>
-              {tool.status === "running" ? "running" : tool.status}
-            </span>
-            <span className="font-medium text-zinc-200">{toolLabel(tool.name)}</span>
-            {argumentsText ? <span className="text-zinc-500">{argumentsText}</span> : null}
-            {tool.status === "running" ? (
-              <InlineProgress label="" className="text-xs" />
-            ) : tool.summary ? (
-              <span className={`basis-full ${tool.status === "failed" ? "text-red-300" : "text-zinc-400"}`}>
-                {tool.summary}
-              </span>
-            ) : null}
-            {tool.href && tool.status === "completed" ? (
-              <a href={tool.href} className="basis-full font-medium text-blue-300 hover:text-blue-200">
-                Open
-              </a>
-            ) : null}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-function ActionCard({
-  message,
-  action,
-  onConfirm,
-  onCancel,
-  busy,
-  disabled,
-  progress,
-}: {
-  message: ChatMessage;
-  action: ChatAction;
-  onConfirm: (message: ChatMessage, action: ChatAction) => void;
-  onCancel: (message: ChatMessage, action: ChatAction) => void;
-  busy: boolean;
-  disabled: boolean;
-  progress?: ActionProgress;
-}) {
-  const resultText = actionResultText(action);
-  const runHref = progress?.href ?? actionRunHref(action);
-  const visibleStatus = progress?.status ?? action.status;
-  const progressIsActive =
-    progress?.status === "creating" ||
-    progress?.status === "pending" ||
-    progress?.status === "running" ||
-    progress?.status === "recording";
-
-  return (
-    <div className="rounded border border-zinc-800 bg-zinc-950 p-3">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium text-zinc-100">{action.label}</p>
-          <p className="mt-1 text-xs text-zinc-500">{actionSummary(action)}</p>
-        </div>
-        <span
-          className={`rounded border px-2 py-1 text-xs font-medium ${actionStatusClass(
-            visibleStatus
-          )}`}
-        >
-          {visibleStatus}
-        </span>
-      </div>
-
-      {progress ? (
-        <div className="mt-3">
-          {progressIsActive ? (
-            <InlineProgress label={progress.detail} className="text-xs text-blue-300" />
-          ) : (
-            <p
-              className={`text-xs ${
-                progress.status === "failed" ? "text-red-300" : "text-zinc-400"
-              }`}
-            >
-              {progress.detail}
-            </p>
-          )}
-        </div>
-      ) : null}
-      {resultText ? <p className="mt-3 text-xs text-zinc-400">{resultText}</p> : null}
-      {runHref ? (
-        <a
-          href={runHref}
-          className="mt-3 inline-flex text-xs font-medium text-blue-300 hover:text-blue-200"
-        >
-          Open run detail
-        </a>
-      ) : null}
-
-      {action.status === "proposed" ? (
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            onClick={() => onConfirm(message, action)}
-            disabled={disabled}
-            className="rounded bg-green-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-green-500 disabled:cursor-not-allowed disabled:bg-zinc-800 disabled:text-zinc-500"
-          >
-            {busy ? "Working..." : "Confirm"}
-          </button>
-          <button
-            onClick={() => onCancel(message, action)}
-            disabled={disabled}
-            className="rounded border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:text-zinc-600"
-          >
-            Cancel
-          </button>
-        </div>
-      ) : null}
     </div>
   );
 }
