@@ -121,7 +121,9 @@ export type ChatRole = "user" | "assistant" | "system";
 
 export type ChatContext =
   | { type: "run"; run_id: string }
-  | { type: "compare"; run_ids: string[] };
+  | { type: "compare"; run_ids: string[] }
+  | { type: "strategy"; strategy_id: string }
+  | { type: "dataset"; dataset_id: string };
 
 export interface GeneratedStrategyMetadata {
   code: string;
@@ -255,7 +257,15 @@ export type ChatStreamEvent =
   | { type: "tool_call"; session?: null; message?: null; tool: ChatToolActivity; content: ""; error: "" }
   | { type: "tool_result"; session?: null; message?: null; tool: ChatToolActivity; content: ""; error: "" }
   | { type: "done"; session?: null; message: ChatMessage; tool?: null; content: ""; error: "" }
-  | { type: "error"; session?: null; message?: null; tool?: null; content: ""; error: string };
+  | { type: "error"; session?: null; message?: null; tool?: null; content: ""; error: string }
+  | {
+      type: "context_unavailable";
+      session?: null;
+      message?: null;
+      tool?: null;
+      content: "";
+      error: string;
+    };
 
 export interface ChatSessionListResponse {
   items: ChatSessionSummary[];
