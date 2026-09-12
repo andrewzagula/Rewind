@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { ChatProvider } from "@/components/chat/chat-provider";
 import Nav from "@/components/nav";
 import "./globals.css";
 
@@ -15,8 +16,10 @@ export default function RootLayout({
   return (
     <html lang="en" className="h-full antialiased">
       <body className="min-h-full flex flex-col bg-zinc-950 text-zinc-100">
-        <Nav />
-        {children}
+        <ChatProvider>
+          <Nav />
+          {children}
+        </ChatProvider>
       </body>
     </html>
   );
