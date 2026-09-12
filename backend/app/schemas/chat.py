@@ -5,7 +5,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 ChatRole = Literal["user", "assistant", "system"]
-ChatStreamEventType = Literal["session", "chunk", "tool_call", "tool_result", "done", "error"]
+ChatStreamEventType = Literal[
+    "session", "chunk", "tool_call", "tool_result", "done", "error", "context_unavailable"
+]
 ChatToolStatus = Literal["running", "completed", "failed"]
 ChatActionAuditStatus = Literal["completed", "failed", "cancelled"]
 

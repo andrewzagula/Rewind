@@ -191,7 +191,9 @@ async def send_message(data: ChatRequest, db: DbSession) -> StreamingResponse:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
     request_context = _normalize_context(data.context)
-    prompt_context = await _preload_prompt_context(db, request_context)
+    prompt_context, context_unavailable = await _preload_prompt_context(db, request_context)
+    if context_unavailable:
+        request_context = {}
     session_data = data.model_copy(update={"context": request_context})
 
     session = await chat_service.get_or_create_session(db, session_data)
@@ -222,6 +224,8 @@ async def send_message(data: ChatRequest, db: DbSession) -> StreamingResponse:
     llm_messages = _build_llm_messages(history, prompt_context)
 
     async def stream_events() -> AsyncGenerator[str]:
+        if context_unavailable:
+            yield _sse(ChatStreamEvent(type="context_unavailable", error=context_unavailable))
         yield _sse(ChatStreamEvent(type="session", session=summary))
 
         try:
@@ -373,13 +377,21 @@ def _normalize_context(context: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-async def _preload_prompt_context(db: DbSession, context: dict[str, Any]) -> dict[str, Any]:
+async def _preload_prompt_context(
+    db: DbSession, context: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
+    """Build the prompt context. Returns (context, unavailable_reason).
+
+    A malformed selector is still a 400 - that is a bug in the caller. An object that no
+    longer exists is not: the sidebar may be showing a run someone just deleted, so the
+    message goes through without context and the stream says why.
+    """
     try:
-        return await chat_context_service.build_prompt_context(db, context)
+        return await chat_context_service.build_prompt_context(db, context), ""
     except chat_context_service.ChatContextValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except chat_context_service.ChatContextNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {}, str(exc)
 
 
 @router.post("/messages/{message_id}/actions/{action_id}", response_model=ChatMessageResponse)

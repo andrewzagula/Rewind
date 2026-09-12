@@ -477,27 +477,35 @@ async def test_chat_rejects_invalid_context_before_writing_message(
 
 
 @pytest.mark.asyncio
-async def test_chat_returns_404_for_missing_context_run_before_writing_message(
+async def test_deleted_context_object_streams_context_unavailable_and_still_replies(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A run deleted out from under the sidebar must not cost the user their message."""
     run_id = uuid.uuid4()
+    session = fake_session(uuid.uuid4())
+    messages: list[SimpleNamespace] = []
 
     async def build_prompt_context(_db: object, _context: dict) -> dict:
         raise chat_context_service.ChatContextNotFoundError("Run not found")
 
-    async def append_message(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        pytest.fail("append_message should not be called when context data is missing")
-
+    patch_chat_storage(monkeypatch, session, messages)
     monkeypatch.setattr(chat_context_service, "build_prompt_context", build_prompt_context)
-    monkeypatch.setattr(chat_service, "append_message", append_message)
+    monkeypatch.setattr(chat_api.settings, "openai_api_key", "test-key")
+    monkeypatch.setattr(chat_api, "_get_llm_client", lambda: FakeLLM())
 
     response = await client.post(
         "/api/v1/chat",
         json={"message": "Hello", "context": {"type": "run", "run_id": str(run_id)}},
     )
 
-    assert response.status_code == 404
-    assert response.json()["detail"] == "Run not found"
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert events[0]["type"] == "context_unavailable"
+    assert events[0]["error"] == "Run not found"
+    assert any(event["type"] == "done" for event in events)
+    # The message is still recorded, and not linked to the run that no longer exists.
+    assert [message.role for message in messages] == ["user", "assistant"]
+    assert messages[0].linked_run_id is None
 
 
 @pytest.mark.asyncio
