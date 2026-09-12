@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useChat, useChatContext } from "@/components/chat/chat-provider";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -65,15 +66,6 @@ function comparePath(runIds: string[]): string {
   return `/compare?${query.toString()}`;
 }
 
-function chatComparePath(runIds: string[]): string {
-  const query = new URLSearchParams({
-    context: "compare",
-    run_ids: runIds.join(","),
-    prompt: "Compare these runs and explain the biggest performance differences.",
-  });
-  return `/chat?${query.toString()}`;
-}
-
 function formatCurrency(value: number | unknown): string {
   return `$${Number(value).toLocaleString(undefined, {
     minimumFractionDigits: 2,
@@ -136,6 +128,16 @@ export default function ComparePageClient() {
   const searchParams = useSearchParams();
   const runsParam = searchParams.get("runs") ?? "";
   const [selectedRunIds, setSelectedRunIds] = useState<string[]>(() => parseRunsParam(runsParam));
+  const { ask } = useChat();
+  useChatContext(
+    useMemo(
+      () =>
+        selectedRunIds.length >= 2
+          ? ({ type: "compare", run_ids: selectedRunIds } as const)
+          : null,
+      [selectedRunIds]
+    )
+  );
   const [recentRuns, setRecentRuns] = useState<Run[]>([]);
   const [compare, setCompare] = useState<CompareResponse | null>(null);
   const [runsLoading, setRunsLoading] = useState(true);
@@ -221,12 +223,17 @@ export default function ComparePageClient() {
         </div>
         <div className="flex flex-wrap gap-2">
           {selectedRunIds.length >= 2 ? (
-            <Link
-              href={chatComparePath(selectedRunIds)}
+            <button
+              onClick={() =>
+                ask("Compare these runs and explain the biggest performance differences.", {
+                  type: "compare",
+                  run_ids: selectedRunIds,
+                })
+              }
               className="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-500"
             >
               Ask Rewind
-            </Link>
+            </button>
           ) : null}
           <Link
             href="/runs"

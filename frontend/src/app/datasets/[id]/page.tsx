@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { use, useEffect, useState } from "react";
+import { useChatContext } from "@/components/chat/chat-provider";
+import { use, useEffect, useMemo, useState } from "react";
 import DatasetChartPanel from "@/components/dataset-chart-panel";
 import { InlineProgress, LoadingPanel } from "@/components/progress";
 import { apiFetch } from "@/lib/api";
@@ -10,6 +11,7 @@ import type { Dataset } from "@/lib/types";
 
 export default function DatasetDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
+  useChatContext(useMemo(() => ({ type: "dataset", dataset_id: id }) as const, [id]));
   const [dataset, setDataset] = useState<Dataset | null>(null);
   const [error, setError] = useState("");
 

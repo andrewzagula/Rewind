@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { use, useCallback, useEffect, useRef, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useChat, useChatContext } from "@/components/chat/chat-provider";
 import {
   Area,
   AreaChart,
@@ -87,15 +88,6 @@ function formatCurrency(value: unknown): string {
 
 function formatDate(value?: string): string {
   return value ? new Date(value).toLocaleDateString() : "-";
-}
-
-function chatRunPath(runId: string, prompt: string): string {
-  const query = new URLSearchParams({
-    context: "run",
-    run_id: runId,
-    prompt,
-  });
-  return `/chat?${query.toString()}`;
 }
 
 function isActiveRun(run: Run): boolean {
@@ -242,6 +234,8 @@ export default function RunDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
+  const { ask } = useChat();
+  useChatContext(useMemo(() => ({ type: "run", run_id: id }) as const, [id]));
   const [run, setRun] = useState<Run | null>(null);
   const [trades, setTrades] = useState<Trade[]>([]);
   const [tradeTotal, setTradeTotal] = useState(0);
@@ -418,18 +412,23 @@ export default function RunDetailPage({
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <Link
-            href={chatRunPath(run.id, "Analyze this run and explain the most important results.")}
+          <button
+            onClick={() =>
+              ask("Analyze this run and explain the most important results.", {
+                type: "run",
+                run_id: run.id,
+              })
+            }
             className="rounded border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800"
           >
             Ask Rewind
-          </Link>
-          <Link
-            href={chatRunPath(run.id, "Why did this run lose money?")}
+          </button>
+          <button
+            onClick={() => ask("Why did this run lose money?", { type: "run", run_id: run.id })}
             className="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-500"
           >
             Explain loss
-          </Link>
+          </button>
         </div>
       </div>
 

@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { use, useCallback, useEffect, useEffectEvent, useState } from "react";
+import { useChatContext } from "@/components/chat/chat-provider";
+import { use, useCallback, useEffect, useEffectEvent, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import RunStatusBadge from "@/components/run-status-badge";
 import { apiFetch } from "@/lib/api";
@@ -105,6 +106,7 @@ export default function StrategyDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
+  useChatContext(useMemo(() => ({ type: "strategy", strategy_id: id }) as const, [id]));
   const router = useRouter();
   const [strategy, setStrategy] = useState<Strategy | null>(null);
   const [name, setName] = useState("");
