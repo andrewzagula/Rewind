@@ -1,4 +1,9 @@
-from llm.client import accumulate_tool_call_delta, build_assistant_message, parse_tool_arguments
+from llm.client import (
+    LLMClient,
+    accumulate_tool_call_delta,
+    build_assistant_message,
+    parse_tool_arguments,
+)
 
 
 def test_accumulate_tool_call_delta_merges_fragments() -> None:
@@ -31,3 +36,15 @@ def test_parse_tool_arguments_handles_bad_input() -> None:
     assert arguments == {} and "JSON object" in error
     arguments, error = parse_tool_arguments("{broken")
     assert arguments == {} and "not valid JSON" in error
+
+
+def test_base_url_is_passed_through_when_set() -> None:
+    client = LLMClient(api_key="k", model="gpt-4o", base_url="http://stub:9099/v1")
+
+    assert str(client.client.base_url).startswith("http://stub:9099/v1")
+
+
+def test_default_base_url_is_openai() -> None:
+    client = LLMClient(api_key="k", model="gpt-4o")
+
+    assert "openai.com" in str(client.client.base_url)

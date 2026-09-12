@@ -55,8 +55,10 @@ def parse_tool_arguments(raw: str | None) -> tuple[dict[str, Any], str]:
 
 
 class LLMClient:
-    def __init__(self, api_key: str, model: str = "gpt-4o"):
-        self.client = AsyncOpenAI(api_key=api_key)
+    def __init__(self, api_key: str, model: str = "gpt-4o", base_url: str = ""):
+        # An empty base_url means the OpenAI default. Keeping the kwarg out entirely in
+        # that case leaves the old behavior byte-for-byte unchanged.
+        self.client = AsyncOpenAI(api_key=api_key, **({"base_url": base_url} if base_url else {}))
         self.model = model
 
     async def chat(

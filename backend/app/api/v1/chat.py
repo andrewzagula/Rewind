@@ -115,7 +115,11 @@ def _get_llm_client() -> StreamingLLMClient:
 
     from llm.client import LLMClient
 
-    return LLMClient(api_key=settings.openai_api_key, model=settings.openai_model)
+    return LLMClient(
+        api_key=settings.openai_api_key,
+        model=settings.openai_model,
+        base_url=settings.openai_base_url,
+    )
 
 
 def _llm_module_roots() -> list[Path]:
