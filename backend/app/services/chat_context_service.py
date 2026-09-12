@@ -4,11 +4,19 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.models.run import Run
 from app.models.strategy import Strategy
 from app.models.trade import Trade
-from app.services import compare_service, run_service, strategy_service
+from app.services import (
+    bars_service,
+    compare_service,
+    dataset_service,
+    market_data_service,
+    run_service,
+    strategy_service,
+)
 
 MAX_CONTEXT_TRADES = 50
 MAX_CONTEXT_STRATEGY_RUNS = 5
@@ -59,6 +67,10 @@ def normalize_context_selector(context: dict[str, Any]) -> dict[str, Any]:
         strategy_id = _parse_uuid(context.get("strategy_id"), "context.strategy_id")
         return {"type": "strategy", "strategy_id": str(strategy_id)}
 
+    if context_type == "dataset":
+        dataset_id = _parse_uuid(context.get("dataset_id"), "context.dataset_id")
+        return {"type": "dataset", "dataset_id": str(dataset_id)}
+
     raise ChatContextValidationError("context.type must be one of run, compare, strategy, dataset")
 
 
@@ -69,6 +81,9 @@ async def build_prompt_context(db: AsyncSession, selector: dict[str, Any]) -> di
     normalized = normalize_context_selector(selector)
     if normalized.get("type") == "run":
         return await _build_run_context(db, uuid.UUID(str(normalized["run_id"])))
+
+    if normalized.get("type") == "dataset":
+        return await _build_dataset_context(db, uuid.UUID(normalized["dataset_id"]))
 
     if normalized.get("type") == "strategy":
         return await _build_strategy_context(db, uuid.UUID(normalized["strategy_id"]))
@@ -157,6 +172,46 @@ async def _build_strategy_context(db: AsyncSession, strategy_id: uuid.UUID) -> d
             ],
         },
         "limitations": limitations,
+    }
+
+
+async def _build_dataset_context(db: AsyncSession, dataset_id: uuid.UUID) -> dict[str, Any]:
+    dataset = await dataset_service.get_dataset(db, dataset_id)
+    if dataset is None:
+        raise ChatContextNotFoundError("Dataset not found")
+
+    limitations: list[str] = []
+    try:
+        # Reading Parquet blocks; keep it off the event loop the way the bars endpoint does.
+        payload = await run_in_threadpool(bars_service.build_bars_payload, dataset, None, None, [])
+    except bars_service.DatasetFileMissingError:
+        price_summary = None
+        limitations.append(
+            "The data file for this dataset is missing, so no price summary is available."
+        )
+    else:
+        price_summary = _price_summary([bar["close"] for bar in payload["bars"]])
+        if price_summary is None:
+            limitations.append("This dataset has no bars, so no price summary is available.")
+
+    return {
+        "context_type": "dataset",
+        "dataset": market_data_service.dataset_payload(dataset),
+        "price_summary": price_summary,
+        "limitations": limitations,
+    }
+
+
+def _price_summary(closes: list[float]) -> dict[str, Any] | None:
+    if not closes:
+        return None
+    first, last = closes[0], closes[-1]
+    return {
+        "first_close": first,
+        "last_close": last,
+        "highest_close": max(closes),
+        "lowest_close": min(closes),
+        "total_return": round(last / first - 1, 6) if first else None,
     }
 
 

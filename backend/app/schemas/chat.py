@@ -25,7 +25,14 @@ class StrategyChatContext(BaseModel):
     strategy_id: uuid.UUID
 
 
-ChatContextSelector = RunChatContext | CompareChatContext | StrategyChatContext
+class DatasetChatContext(BaseModel):
+    type: Literal["dataset"]
+    dataset_id: uuid.UUID
+
+
+ChatContextSelector = (
+    RunChatContext | CompareChatContext | StrategyChatContext | DatasetChatContext
+)
 
 
 class ChatRequest(BaseModel):

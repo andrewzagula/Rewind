@@ -2,6 +2,7 @@ import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -260,4 +261,104 @@ async def test_build_prompt_context_for_missing_strategy_raises_not_found(
     with pytest.raises(chat_context_service.ChatContextNotFoundError):
         await chat_context_service.build_prompt_context(
             object(), {"type": "strategy", "strategy_id": str(uuid.uuid4())}
+        )
+
+
+def _dataset(dataset_id: uuid.UUID) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=dataset_id,
+        name="AAPL Daily",
+        symbols=["AAPL"],
+        timeframe="1d",
+        start_date=NOW.date(),
+        end_date=NOW.date(),
+        row_count=1305,
+        source="yfinance",
+        file_path="market_data/AAPL_1d.parquet",
+    )
+
+
+@pytest.mark.asyncio
+async def test_build_prompt_context_for_dataset_includes_price_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset_id = uuid.uuid4()
+    dataset = _dataset(dataset_id)
+
+    async def get_dataset(_db: object, current_id: uuid.UUID) -> SimpleNamespace | None:
+        return dataset if current_id == dataset_id else None
+
+    def build_bars_payload(
+        _dataset: object, _start: object, _end: object, specs: list[object]
+    ) -> dict[str, Any]:
+        assert specs == []
+        return {
+            "bars": [
+                {"time": "2026-01-02", "close": 100.0},
+                {"time": "2026-01-03", "close": 150.0},
+                {"time": "2026-01-04", "close": 80.0},
+                {"time": "2026-01-05", "close": 120.0},
+            ]
+        }
+
+    monkeypatch.setattr(chat_context_service.dataset_service, "get_dataset", get_dataset)
+    monkeypatch.setattr(
+        chat_context_service.bars_service, "build_bars_payload", build_bars_payload
+    )
+
+    context = await chat_context_service.build_prompt_context(
+        object(), {"type": "dataset", "dataset_id": str(dataset_id)}
+    )
+
+    assert context["context_type"] == "dataset"
+    assert context["dataset"]["name"] == "AAPL Daily"
+    summary = context["price_summary"]
+    assert summary["first_close"] == 100.0
+    assert summary["last_close"] == 120.0
+    assert summary["highest_close"] == 150.0
+    assert summary["lowest_close"] == 80.0
+    assert summary["total_return"] == 0.2
+    assert context["limitations"] == []
+
+
+@pytest.mark.asyncio
+async def test_build_prompt_context_for_dataset_notes_a_missing_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset = _dataset(uuid.uuid4())
+
+    async def get_dataset(_db: object, _id: uuid.UUID) -> SimpleNamespace:
+        return dataset
+
+    def build_bars_payload(*_args: object) -> dict[str, Any]:
+        raise chat_context_service.bars_service.DatasetFileMissingError(dataset.file_path)
+
+    monkeypatch.setattr(chat_context_service.dataset_service, "get_dataset", get_dataset)
+    monkeypatch.setattr(
+        chat_context_service.bars_service, "build_bars_payload", build_bars_payload
+    )
+
+    context = await chat_context_service.build_prompt_context(
+        object(), {"type": "dataset", "dataset_id": str(dataset.id)}
+    )
+
+    assert context["dataset"]["name"] == "AAPL Daily"
+    assert context["price_summary"] is None
+    assert context["limitations"] == [
+        "The data file for this dataset is missing, so no price summary is available."
+    ]
+
+
+@pytest.mark.asyncio
+async def test_build_prompt_context_for_missing_dataset_raises_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def get_dataset(_db: object, _id: uuid.UUID) -> None:
+        return None
+
+    monkeypatch.setattr(chat_context_service.dataset_service, "get_dataset", get_dataset)
+
+    with pytest.raises(chat_context_service.ChatContextNotFoundError):
+        await chat_context_service.build_prompt_context(
+            object(), {"type": "dataset", "dataset_id": str(uuid.uuid4())}
         )
