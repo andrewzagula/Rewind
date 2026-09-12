@@ -248,7 +248,9 @@ export interface ChatSession extends ChatSessionSummary {
 export interface ChatRequest {
   session_id?: string | null;
   message: string;
-  context?: ChatContext;
+  // Required, empty object included: the backend stores exactly what each message carries,
+  // so an omitted context would silently keep the conversation's previous one.
+  context: ChatContext | Record<string, never>;
 }
 
 export type ChatStreamEvent =
