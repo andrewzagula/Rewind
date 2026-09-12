@@ -198,9 +198,7 @@ async def send_message(data: ChatRequest, db: DbSession) -> StreamingResponse:
     if session is None:
         raise HTTPException(status_code=404, detail="Chat session not found")
 
-    effective_context = session.context or {}
-    if not request_context:
-        prompt_context = await _preload_prompt_context(db, effective_context)
+    effective_context = request_context
 
     linked_run_id = chat_context_service.linked_run_id(effective_context)
     metadata = chat_context_service.message_metadata(effective_context)

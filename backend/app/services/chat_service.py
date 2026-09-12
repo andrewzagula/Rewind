@@ -52,7 +52,10 @@ async def get_or_create_session(db: AsyncSession, data: ChatRequest) -> ChatSess
         session = await db.get(ChatSession, data.session_id)
         if session is None:
             return None
-        if data.context:
+        # The request's context wins, empty included. The sidebar sends the current page's
+        # context with every message, so a message sent from a page with none must clear
+        # what the conversation was carrying rather than silently reuse it.
+        if session.context != data.context:
             session.context = data.context
             session.updated_at = datetime.now(UTC)
             await db.commit()

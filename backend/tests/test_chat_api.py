@@ -692,3 +692,32 @@ async def test_session_routes_return_expected_shapes(
     assert detail_response.status_code == 200
     assert detail_response.json()["messages"][0]["content"] == "Hello"
     assert delete_response.status_code == 204
+
+
+@pytest.mark.asyncio
+async def test_message_without_context_does_not_reuse_the_session_s_stored_context(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sidebar message sent from a page with no context must not inherit an old run."""
+    run_id = uuid.uuid4()
+    session = fake_session(uuid.uuid4(), {"type": "run", "run_id": str(run_id)})
+    messages: list[SimpleNamespace] = []
+    llm = CapturingLLM()
+
+    async def build_prompt_context(_db: object, context: dict) -> dict:
+        assert context == {}, "the stored run context must not be rebuilt"
+        return {}
+
+    patch_chat_storage(monkeypatch, session, messages)
+    monkeypatch.setattr(chat_context_service, "build_prompt_context", build_prompt_context)
+    monkeypatch.setattr(chat_api.settings, "openai_api_key", "test-key")
+    monkeypatch.setattr(chat_api, "_get_llm_client", lambda: llm)
+
+    response = await client.post(
+        "/api/v1/chat",
+        json={"session_id": str(session.id), "message": "and now?", "context": {}},
+    )
+
+    assert response.status_code == 200
+    assert "No additional context was provided." in llm.messages[0]["content"]
+    assert str(run_id) not in llm.messages[0]["content"]
