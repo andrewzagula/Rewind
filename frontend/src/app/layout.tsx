@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { ChatProvider } from "@/components/chat/chat-provider";
+import { ChatSidebar } from "@/components/chat/chat-sidebar";
 import Nav from "@/components/nav";
 import "./globals.css";
 
@@ -18,7 +19,10 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col bg-zinc-950 text-zinc-100">
         <ChatProvider>
           <Nav />
-          {children}
+          <div className="flex min-h-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-col">{children}</div>
+            <ChatSidebar />
+          </div>
         </ChatProvider>
       </body>
     </html>

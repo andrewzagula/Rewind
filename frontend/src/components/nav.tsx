@@ -2,16 +2,17 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useChat } from "@/components/chat/chat-provider";
 
 const links = [
   { href: "/strategies", label: "Strategies" },
   { href: "/runs", label: "Runs" },
   { href: "/datasets", label: "Datasets" },
-  { href: "/chat", label: "Chat" },
 ];
 
 export default function Nav() {
   const pathname = usePathname();
+  const { open, toggle } = useChat();
 
   return (
     <nav className="border-b border-zinc-800 bg-zinc-900">
@@ -33,6 +34,15 @@ export default function Nav() {
               {link.label}
             </Link>
           ))}
+          <button
+            onClick={toggle}
+            aria-pressed={open}
+            className={`text-sm transition-colors ${
+              open ? "text-white font-medium" : "text-zinc-400 hover:text-zinc-200"
+            }`}
+          >
+            Chat
+          </button>
         </div>
       </div>
     </nav>
