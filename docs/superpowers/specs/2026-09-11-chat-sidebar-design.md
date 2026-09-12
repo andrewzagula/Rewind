@@ -23,7 +23,8 @@ screen; move to another run and ask "why did this one do worse?" without naming 
   list on the left (open, delete, refresh, new chat), the messages with tool activity and
   action cards, and an input box. All of its logic lives in that one file.
 - **Two pages link into it.** The run page's "Ask Rewind" and "Explain loss" and the compare
-  page's "Ask Rewind" navigate to `/chat?context=...&prompt=...`
+  page's "Ask Rewind" navigate to `/chat?context=run&run_id=...&prompt=...` and
+  `/chat?context=compare&run_ids=...&prompt=...`
   (`frontend/src/app/runs/[id]/page.tsx:92-99`, `frontend/src/app/compare/compare-page-client.tsx:74`).
   The chat page then starts a new conversation and **pre-fills** the question; you press send.
 - **Context travels with each message.** `ChatRequest.context` is sent per request
@@ -34,7 +35,9 @@ screen; move to another run and ask "why did this one do worse?" without naming 
   (`chat_context_service.normalize_context_selector`, `build_prompt_context`). Context reaches
   the model as structured JSON (`llm/context.py`), so new types need no prompt change.
 - **A missing context object fails the request** today: `ChatContextNotFoundError` becomes an
-  HTTP 404 (`backend/app/api/v1/chat.py:383`).
+  HTTP 404 (`backend/app/api/v1/chat.py:383`). Note it is raised *before* the `StreamingResponse`
+  is constructed (`_preload_prompt_context`, called at `chat.py:193`), so turning it into a stream
+  event means moving the lookup's failure into the generator, not swapping an exception handler.
 - **The layout is a column** (`frontend/src/app/layout.tsx`): the nav, then the page. Next.js
   keeps the root layout mounted across navigation, which is what makes a persistent sidebar
   cheap.
@@ -89,7 +92,8 @@ screen; move to another run and ask "why did this one do worse?" without naming 
 - **New context types (backend):**
   - **Strategy:** `strategy_payload` (code, version, description, timestamps) plus headline
     metrics — `total_return`, `sharpe_ratio`, `max_drawdown`, `total_trades`, `win_rate` — and
-    status of its **5 most recent runs** (`run_service.list_runs(db, strategy_id, limit=5)`).
+    status of its **5 most recent runs** (`run_service.list_runs(db, strategy_id, limit=5)`, which
+    returns `(runs, total)` — take the first element).
   - **Dataset:** `market_data_service.dataset_payload` (name, symbols, timeframe, range, row
     count, source, file path) plus a price summary over the full range: first and last close, highest
     and lowest close, and total return, computed from the bars `bars_service` already loads. If
@@ -118,13 +122,18 @@ screen; move to another run and ask "why did this one do worse?" without naming 
   draft handoff (`rewind.generatedStrategyDraft.v1` → `/strategies/new?draft=generated`),
   polling a queued backtest until it finishes, recording each action's outcome (completed /
   failed / cancelled), and the delete-strategy confirmation text.
-- **Other edits:** `components/nav.tsx` (toggle button); the run and compare pages (buttons call
-  `ask(...)`, pages call `useChatContext`); the strategy and dataset detail pages
-  (`useChatContext`); `app/chat/page.tsx` becomes the redirect; `lib/types.ts` gains the two
+- **Other edits:** `components/nav.tsx` (toggle button); `app/runs/[id]/page.tsx` and
+  `app/compare/compare-page-client.tsx` (buttons call `ask(...)`, pages call `useChatContext` —
+  note `compare/page.tsx` is only a server-side `Suspense` wrapper); the strategy and dataset
+  detail pages (`useChatContext`); `app/chat/page.tsx` becomes the redirect, dropping the
+  `Suspense` wrapper and `ChatPageSkeleton` that exist only to satisfy `useSearchParams`; `lib/types.ts` gains the two
   context types and the `context_unavailable` stream event.
 - **Backend:** `chat_context_service` (two new types in `normalize_context_selector` and
   `build_prompt_context`), `chat_service.get_or_create_session` (store the request's context,
   even empty), `api/v1/chat.py` (context-per-message, and `context_unavailable` instead of 404).
+  `schemas/chat.py` (two new context models joining `ChatContextSelector`, and
+  `context_unavailable` added to the closed `ChatStreamEventType` literal), and
+  `core/config.py` + `llm/client.py` (see "Live model" below).
   No migration: `chat_sessions.context` is already JSONB.
 
 ## Error handling
@@ -156,9 +165,15 @@ screen; move to another run and ask "why did this one do worse?" without naming 
   6. Overlay below 1024px.
   7. `/chat` redirects to `/runs` with the sidebar open.
   8. Switching and deleting past conversations.
-- **Live model.** `.env` still has the placeholder `OPENAI_API_KEY`. The checklist runs first
-  against a scripted stand-in assistant (streamed, deterministic, kept out of the repo), then
-  again against the real model once the user adds their key.
+- **Live model.** `.env` still has the placeholder `OPENAI_API_KEY`, and today there is no way
+  to point the running app at anything else: `_get_llm_client` requires a key and
+  `LLMClient.__init__` constructs `AsyncOpenAI(api_key=...)` with no base URL. Checklist items 2
+  (streaming across navigation) and 5 (action cards) cannot be exercised without a replying
+  assistant, and item 5 is what covers the biggest risk in this change. So: add
+  `openai_base_url: str = ""` to `core/config.py`, pass it to `AsyncOpenAI` when set, and run the
+  checklist against a small OpenAI-compatible stub server in the scratchpad that streams a
+  scripted reply. The setting is useful beyond this (any OpenAI-compatible endpoint); the stub is
+  not committed. The checklist is then repeated against the real model once the user adds a key.
 
 ## Risks
 
