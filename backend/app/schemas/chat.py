@@ -20,7 +20,12 @@ class CompareChatContext(BaseModel):
     run_ids: list[uuid.UUID] = Field(min_length=2)
 
 
-ChatContextSelector = RunChatContext | CompareChatContext
+class StrategyChatContext(BaseModel):
+    type: Literal["strategy"]
+    strategy_id: uuid.UUID
+
+
+ChatContextSelector = RunChatContext | CompareChatContext | StrategyChatContext
 
 
 class ChatRequest(BaseModel):

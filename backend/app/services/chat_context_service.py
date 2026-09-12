@@ -11,6 +11,15 @@ from app.models.trade import Trade
 from app.services import compare_service, run_service, strategy_service
 
 MAX_CONTEXT_TRADES = 50
+MAX_CONTEXT_STRATEGY_RUNS = 5
+
+HEADLINE_METRIC_KEYS = (
+    "total_return",
+    "sharpe_ratio",
+    "max_drawdown",
+    "total_trades",
+    "win_rate",
+)
 
 
 class ChatContextValidationError(Exception):
@@ -46,7 +55,11 @@ def normalize_context_selector(context: dict[str, Any]) -> dict[str, Any]:
 
         return {"type": "compare", "run_ids": [str(run_id) for run_id in unique_run_ids]}
 
-    raise ChatContextValidationError("context.type must be either run or compare")
+    if context_type == "strategy":
+        strategy_id = _parse_uuid(context.get("strategy_id"), "context.strategy_id")
+        return {"type": "strategy", "strategy_id": str(strategy_id)}
+
+    raise ChatContextValidationError("context.type must be one of run, compare, strategy, dataset")
 
 
 async def build_prompt_context(db: AsyncSession, selector: dict[str, Any]) -> dict[str, Any]:
@@ -56,6 +69,9 @@ async def build_prompt_context(db: AsyncSession, selector: dict[str, Any]) -> di
     normalized = normalize_context_selector(selector)
     if normalized.get("type") == "run":
         return await _build_run_context(db, uuid.UUID(str(normalized["run_id"])))
+
+    if normalized.get("type") == "strategy":
+        return await _build_strategy_context(db, uuid.UUID(normalized["strategy_id"]))
 
     if normalized.get("type") == "compare":
         run_ids = [uuid.UUID(str(run_id)) for run_id in normalized["run_ids"]]
@@ -106,6 +122,47 @@ async def _build_run_context(db: AsyncSession, run_id: uuid.UUID) -> dict[str, A
         "artifacts": {"equity": equity},
         "limitations": limitations,
     }
+
+
+async def _build_strategy_context(db: AsyncSession, strategy_id: uuid.UUID) -> dict[str, Any]:
+    strategy = await strategy_service.get_strategy(db, strategy_id)
+    if strategy is None:
+        raise ChatContextNotFoundError("Strategy not found")
+
+    runs, total = await run_service.list_runs(db, strategy_id, limit=MAX_CONTEXT_STRATEGY_RUNS)
+
+    limitations: list[str] = []
+    if total > len(runs):
+        limitations.append(f"Only the {len(runs)} most recent of {total} runs are included.")
+    if not runs:
+        limitations.append("This strategy has never been run.")
+
+    return {
+        "context_type": "strategy",
+        "strategy": _strategy_payload(strategy),
+        "recent_runs": {
+            "total": total,
+            "included": len(runs),
+            "items": [
+                {
+                    "id": str(run.id),
+                    "status": run.status,
+                    "params": run.params or {},
+                    "metrics": _headline_metrics(run.metrics or {}),
+                    "error": run.error,
+                    "created_at": _isoformat(run.created_at),
+                    "completed_at": _isoformat(run.completed_at),
+                }
+                for run in runs
+            ],
+        },
+        "limitations": limitations,
+    }
+
+
+def _headline_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
+    """The five metrics people ask about first. The rest are dropped to keep the prompt small."""
+    return {key: metrics[key] for key in HEADLINE_METRIC_KEYS if key in metrics}
 
 
 async def _build_compare_context(db: AsyncSession, run_ids: list[uuid.UUID]) -> dict[str, Any]:

@@ -198,3 +198,66 @@ async def test_build_prompt_context_includes_compare_metric_deltas_without_trade
     assert context["runs"][1]["metrics"]["total_return"] == 0.08
     assert context["strategies"][0]["code"] == strategy.code
     assert "trades" not in context
+
+
+def test_normalize_context_selector_accepts_strategy_context() -> None:
+    strategy_id = uuid.uuid4()
+
+    assert chat_context_service.normalize_context_selector(
+        {"type": "strategy", "strategy_id": str(strategy_id)}
+    ) == {"type": "strategy", "strategy_id": str(strategy_id)}
+
+    with pytest.raises(chat_context_service.ChatContextValidationError):
+        chat_context_service.normalize_context_selector({"type": "strategy", "strategy_id": "bad"})
+
+
+@pytest.mark.asyncio
+async def test_build_prompt_context_for_strategy_includes_code_and_recent_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    strategy_id = uuid.uuid4()
+    strategy = _strategy(strategy_id)
+    runs = [_run(uuid.uuid4(), strategy_id) for _ in range(5)]
+
+    async def get_strategy(_db: object, current_id: uuid.UUID) -> SimpleNamespace | None:
+        return strategy if current_id == strategy_id else None
+
+    async def list_runs(
+        _db: object,
+        current_strategy_id: uuid.UUID | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[SimpleNamespace], int]:
+        assert current_strategy_id == strategy_id
+        assert limit == chat_context_service.MAX_CONTEXT_STRATEGY_RUNS
+        return runs, 12
+
+    monkeypatch.setattr(chat_context_service.strategy_service, "get_strategy", get_strategy)
+    monkeypatch.setattr(chat_context_service.run_service, "list_runs", list_runs)
+
+    context = await chat_context_service.build_prompt_context(
+        object(), {"type": "strategy", "strategy_id": str(strategy_id)}
+    )
+
+    assert context["context_type"] == "strategy"
+    assert context["strategy"]["code"] == strategy.code
+    assert context["recent_runs"]["total"] == 12
+    assert context["recent_runs"]["included"] == 5
+    first = context["recent_runs"]["items"][0]
+    assert first["status"] == "completed"
+    assert first["metrics"] == {"total_return": -0.12, "total_trades": 1}
+
+
+@pytest.mark.asyncio
+async def test_build_prompt_context_for_missing_strategy_raises_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def get_strategy(_db: object, _id: uuid.UUID) -> None:
+        return None
+
+    monkeypatch.setattr(chat_context_service.strategy_service, "get_strategy", get_strategy)
+
+    with pytest.raises(chat_context_service.ChatContextNotFoundError):
+        await chat_context_service.build_prompt_context(
+            object(), {"type": "strategy", "strategy_id": str(uuid.uuid4())}
+        )
