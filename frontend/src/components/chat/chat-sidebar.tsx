@@ -49,15 +49,16 @@ export function ChatSidebar() {
     setSessionId(selectedSessionId);
   }, [restored, selectedSessionId, setSessionId]);
 
-  // "Ask Rewind" and "Explain loss": a fresh conversation, sent immediately.
+  // "Ask Rewind" and "Explain loss": a fresh conversation, sent immediately. An ask that
+  // arrives mid-reply stays pending until the reply finishes, rather than being dropped.
   useEffect(() => {
-    if (!pending) return;
+    if (!pending || chat.sending) return;
     const { prompt, context } = pending;
     clearPending();
     newSession();
     setInput("");
-    void send(prompt, context);
-  }, [pending, clearPending, newSession, send]);
+    void send(prompt, context, { fresh: true });
+  }, [pending, chat.sending, clearPending, newSession, send]);
 
   if (!open) return null;
 

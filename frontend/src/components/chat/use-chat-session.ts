@@ -109,19 +109,29 @@ export function useChatSession() {
     }
   }
 
-  async function send(text: string, context: ChatContext | null): Promise<void> {
+  /**
+   * `fresh` starts a new conversation. It has to be an argument rather than a preceding
+   * newSession() call: this closure was created before that state update applies, so it
+   * would still see, and post to, the conversation that was open.
+   */
+  async function send(
+    text: string,
+    context: ChatContext | null,
+    options: { fresh?: boolean } = {}
+  ): Promise<void> {
     if (!text || sending) return;
 
+    const targetSessionId = options.fresh ? null : selectedSessionId;
     setError("");
     setSending(true);
     setStreamingText("");
     setStreamingTools([]);
-    setMessages((current) => [...current, tempMessage(text, selectedSessionId)]);
+    setMessages((current) => [...current, tempMessage(text, targetSessionId)]);
 
-    let activeSessionId = selectedSessionId;
+    let activeSessionId = targetSessionId;
     let streamError = "";
     const body: ChatRequest = {
-      session_id: selectedSessionId,
+      session_id: targetSessionId,
       message: text,
       // Always sent, empty included: the backend treats each message's context as
       // authoritative, so omitting it would leave a stale one attached.
